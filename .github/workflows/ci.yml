@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   verify:
-    name: Install, Typecheck, Test, Build, and Examples
+    name: Install, Audit, Typecheck, Test, Build, and Examples
     runs-on: ubuntu-latest
 
     steps:
@@ -29,6 +29,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Dependency vulnerability audit gate (high/critical)
+        run: |
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=high
 
       - name: Build reusable packages
         run: npm run build:packages

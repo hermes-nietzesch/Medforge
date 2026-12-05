@@ -49,7 +49,7 @@ Medforge/
 
 - **Runtime Data Contracts (`@medforge/schemas`):** Zod-validated schemas and TypeScript types for study topics, objectives, sessions, plans, source references, learning materials, assessment questions/options/responses, specialty progress, provider requests/responses, and structured errors.
 - **Deterministic Core Engine (`@medforge/core`):** Framework-independent functions (`normalizeStudyTopics`, `createStudySession`, `calculateAvailableStudyTime`, `calculateAssessmentScore`, `aggregateProgressBySpecialty`).
-- **Provider Abstraction (`@medforge/providers`):** `AIProvider` contract, `ProviderError`, `AbortSignal` cancellation, credential boundaries, and `MockAIProvider` returning explicitly simulated offline outputs.
+- **Provider Abstraction (`@medforge/providers`):** `AIProvider` contract, `ProviderError`, `AbortSignal` cancellation, descriptive credential-boundary metadata (with enforceable server-only isolation planned for Sprint 1), and `MockAIProvider` returning explicitly simulated offline outputs.
 - **Minimal API (`@medforge/api`):** Hono service implementing `GET /health`, `GET /api/v1/capabilities`, Zod-validated server env config, restricted CORS, and structured JSON errors.
 - **Modular Web App (`@medforge/web`):** Extracted `AppShell`, `TopBar`, `BottomNav`, `PrototypeBanner`, local SVG `DemoAvatar`, `StatusBadge`, 5 feature screens (`Dashboard`, `Plan`, `Lab`, `Mentor`, `Progress`), typed demonstration fixtures, and real-time deterministic study-window summary in the Planner powered by `@medforge/core`.
 - **Developer Examples (`examples/`):** Executable TypeScript examples for study-time calculation and assessment validation/scoring.

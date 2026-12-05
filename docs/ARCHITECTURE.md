@@ -43,9 +43,9 @@ Medforge/
 └─────────────┘ └─────────────────────┘
 ```
 
-- `@medforge/web` depends on `@medforge/schemas` and `@medforge/core` (and never on `@medforge/api` or live AI SDKs).
+- `@medforge/web` depends on `@medforge/schemas` and `@medforge/core` (and never on `@medforge/api`, `@medforge/providers`, or live AI SDKs).
 - `@medforge/api` depends on `@medforge/schemas`, `@medforge/core`, and `@medforge/providers` (`MockAIProvider` only).
-- Automated boundary tests in `packages/core/src/boundaries.test.ts` and `apps/web/src/security.test.ts` enforce these dependency rules.
+- Automated boundary tests in `packages/core/src/boundaries.test.ts` and `apps/web/src/security.test.ts` enforce these dependency rules across all five workspaces and developer examples.
 
 ### Current Data & Security Flow
 

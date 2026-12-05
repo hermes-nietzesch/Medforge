@@ -32,23 +32,24 @@ Contributors **must enforce** the following rules:
 ## Server-Side API & Provider Credential Boundaries (`@medforge/api` & `@medforge/providers`)
 
 - `@medforge/api` validates configuration at startup via Zod (`apps/api/src/config.ts`), enforces a restricted CORS allowlist (rejecting `*`), avoids logging raw environment secrets or payloads, and rejects `ENABLE_LIVE_AI=true` during the prototype phase.
-- `@medforge/providers` enforces explicit `ProviderConfigBoundary` metadata (`serverSideOnly`, `credentialEnvVar`, `allowsClientExecution`) so future live adapters can only be instantiated on the server side.
+- `@medforge/providers` defines `ProviderConfigBoundary` metadata (`serverSideOnly`, `credentialEnvVar`, `allowsClientExecution`). **Important:** `ProviderConfigBoundary` is descriptive metadata only and is **not** an enforced runtime or build-time security mechanism in Sprint 0.2. Currently, `@medforge/providers` contains only the credential-free `MockAIProvider`, and `@medforge/web` is blocked from importing `@medforge/providers` via workspace dependency and boundary tests.
 
 When live AI provider integrations are introduced in Sprint 1+:
 
-1. **Backend Orchestration Proxy:** All requests to external or self-hosted AI providers must originate exclusively from `@medforge/api`.
-2. **Runtime Secret Injection:** Supply provider keys via runtime environment variables or a secret manager—never baked into frontend bundles or container images.
-3. **Least Privilege & Key Rotation:** Scope keys per environment (`development`, `staging`, `production`) with spend/rate caps and rotate immediately upon suspected exposure.
-4. **Abuse & Cost Controls:** Enforce authentication, per-user rate limiting, request size caps, and schema validation at the backend boundary.
-5. **Medical Privacy & Data Handling:** Never transmit Protected Health Information (PHI) or identifiable patient records to third-party LLM providers, and never include real patient data in fixtures, tests, or logs.
+1. **Enforceable Server-Only Credential Isolation:** Live provider adapters must reside in a server-only package or explicit server-only subpath export (never imported by `@medforge/web`), backed by build/CI import guards, runtime environment checks (`typeof window === 'undefined'`), and server-only runtime secret injection inside `@medforge/api`.
+2. **Backend Orchestration Proxy:** All requests to external or self-hosted AI providers must originate exclusively from `@medforge/api`.
+3. **Runtime Secret Injection:** Supply provider keys via runtime environment variables or a secret manager—never baked into frontend bundles or container images.
+4. **Least Privilege & Key Rotation:** Scope keys per environment (`development`, `staging`, `production`) with spend/rate caps and rotate immediately upon suspected exposure.
+5. **Abuse & Cost Controls:** Enforce authentication, per-user rate limiting, request size caps, and schema validation at the backend boundary.
+6. **Medical Privacy & Data Handling:** Never transmit Protected Health Information (PHI) or identifiable patient records to third-party LLM providers, and never include real patient data in fixtures, tests, or logs.
 
 ## Dependency Vulnerability Audit
 
 - **Sprint 0.1 (`0.1.0` baseline):** Reported `0` production vulnerabilities and `3` dev-only vulnerabilities (`1 moderate`, `2 critical`) in `vitest@3.2.7` (`@vitest/mocker <=4.1.11` and `tinypool <=2.1.1`).
-- **Sprint 0.2 (`0.2.0-dev` remediation):**
-  - Updated supported Node.js baseline to `>=22.12.0` (Node 22 LTS).
-  - Upgraded `vitest` to `^5.1.2` and `vite` to `^8.4.1` without blindly running `npm audit fix --force`.
-  - Current `npm audit` and `npm audit --omit=dev` results are recorded in the Sprint 0.2 release/verification notes and verified in CI.
+- **Sprint 0.2 (`0.2.0-dev` remediation & verification):**
+  - Updated supported Node.js baseline to `>=22.12.0` (Node 22 LTS) and upgraded `vitest` to `^5.1.2` and `vite` to `^8.4.1` without blindly running `npm audit fix --force`.
+  - Both `npm audit` (all workspace dependencies) and `npm audit --omit=dev` (production dependencies) report **`0` vulnerabilities** (`info: 0, low: 0, moderate: 0, high: 0, critical: 0`).
+  - GitHub Actions CI (`.github/workflows/ci.yml`) enforces `npm audit --audit-level=high` and `npm audit --omit=dev --audit-level=high` on every push and pull request, failing the workflow if any high or critical vulnerability is present.
 
 ## Non-Clinical Prototype Disclaimer
 

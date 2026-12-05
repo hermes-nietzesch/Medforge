@@ -24,7 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgraded Node.js engine baseline to `>=22.12.0` LTS and upgraded `vitest` to `^5.1.2` and `vite` to `^8.4.1` to remediate the Sprint 0.1 dev-dependency vulnerabilities in `@vitest/mocker` and `tinypool`.
 - Replaced external `https://picsum.photos/seed/doctor/200/200` avatar in `TopBar` with a local SVG `DemoAvatar`.
 - Connected `@medforge/web` Planner screen to `@medforge/core`'s `calculateAvailableStudyTime` for deterministic offline window calculation while preserving all demo/non-clinical disclaimers.
-- Updated `.github/workflows/ci.yml` to build packages, typecheck, test, build apps, run developer examples, and guard `apps/web/dist/` against secret leakage across the monorepo.
+- Added GitHub Actions dependency vulnerability audit gates (`npm audit --audit-level=high` and `npm audit --omit=dev --audit-level=high`) in `.github/workflows/ci.yml`.
+- Hardened `StudyPlanSchema` runtime validation (posting hours ordering, `totalStudyMinutes` sum consistency, unique session IDs, non-overlapping single-day sessions) and `calculateAssessmentScore` integrity checks (rejecting duplicate question IDs, invalid `selectedOptionId`, and unknown `questionId` responses while preserving latest-response-wins).
+- Expanded `packages/core/src/boundaries.test.ts` to enforce dependency/import boundaries across all five workspaces and public-entrypoint usage in `examples/*.ts`.
+- Clarified in `SECURITY.md`, `docs/PACKAGE_BOUNDARIES.md`, and `packages/providers/src/types.ts` that `ProviderConfigBoundary` is descriptive metadata only and enforceable server-only credential isolation is required in Sprint 1.
+- Updated `.github/workflows/ci.yml` to build packages, run dependency audits, typecheck, test, build apps, run developer examples, and guard `apps/web/dist/` against secret leakage across the monorepo.
 
 ## [0.1.0] — Sprint 0.1: Open-Source Foundation (Merged to `main`)
 
