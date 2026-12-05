@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {detectPotentialPatientIdentifiers} from '@medforge/core';
 import {AIProviderResponse} from '@medforge/schemas';
 import {motion} from 'motion/react';
@@ -67,6 +67,7 @@ const DEFAULT_PROVIDERS: ApiProviderSummary[] = [
 export const MentorScreen = () => {
   const [providers, setProviders] = useState<ApiProviderSummary[]>(DEFAULT_PROVIDERS);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('mock');
+  const [inFlightProviderId, setInFlightProviderId] = useState<string | null>(null);
   const [promptInput, setPromptInput] = useState<string>('');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const [response, setResponse] = useState<AIProviderResponse | null>(null);
@@ -76,38 +77,75 @@ export const MentorScreen = () => {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const providersAbortRef = useRef<AbortController | null>(null);
+  const activeRequestSeqRef = useRef<number>(0);
+  const activeProvidersSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      activeRequestSeqRef.current += 1;
+      activeProvidersSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+      providersAbortRef.current?.abort();
+      abortControllerRef.current = null;
+      providersAbortRef.current = null;
+    };
+  }, []);
 
   const selectedProvider =
     providers.find((p) => p.id === selectedProviderId) ?? providers[0];
   const isLiveSelected = selectedProvider?.mode === 'live';
 
   const handleRefreshProviders = async () => {
+    const seq = activeProvidersSeqRef.current + 1;
+    activeProvidersSeqRef.current = seq;
+    providersAbortRef.current?.abort();
+    const controller = new AbortController();
+    providersAbortRef.current = controller;
+
     setIsCheckingProviders(true);
     setErrorMessage(null);
     setStatusNotice(null);
     try {
-      const data = await fetchAvailableProviders();
+      const data = await fetchAvailableProviders(controller.signal);
+      if (activeProvidersSeqRef.current !== seq) {
+        return;
+      }
       setProviders(data.providers);
       setStatusNotice(
         data.liveAiEnabled
-          ? 'Provider availability refreshed from API (live mode enabled on server).'
+          ? 'Provider availability refreshed from API (server live mode configured; browser live execution remains disabled without user sessions).'
           : 'Provider availability refreshed from API (live AI disabled; mock mode active).',
       );
     } catch (err) {
+      if (activeProvidersSeqRef.current !== seq) {
+        return;
+      }
+      if ((err as {name?: string})?.name === 'AbortError') {
+        return;
+      }
       setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach API provider status endpoint.',
+        err instanceof MentorApiError
+          ? `${err.structured.code}: ${err.structured.message}`
+          : err instanceof Error
+            ? err.message
+            : 'Unable to reach API provider status endpoint.',
       );
     } finally {
-      setIsCheckingProviders(false);
+      if (activeProvidersSeqRef.current === seq) {
+        providersAbortRef.current = null;
+        setIsCheckingProviders(false);
+      }
     }
   };
 
   const handleCancel = () => {
+    activeRequestSeqRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsLoading(false);
+    setInFlightProviderId(null);
+    setErrorMessage(null);
     setStatusNotice('Request cancelled.');
   };
 
@@ -120,6 +158,14 @@ export const MentorScreen = () => {
 
     setErrorMessage(null);
     setStatusNotice(null);
+    setResponse(null);
+
+    if (isLiveSelected) {
+      setErrorMessage(
+        'LIVE_BROWSER_DISABLED: Browser-based live AI execution is disabled until an authenticated user session mechanism exists. Use mock mode in the browser or run live requests from the server.',
+      );
+      return;
+    }
 
     const phiCheck = detectPotentialPatientIdentifiers(trimmed);
     if (phiCheck.hasPotentialIdentifiers) {
@@ -129,24 +175,37 @@ export const MentorScreen = () => {
       return;
     }
 
+    const seq = activeRequestSeqRef.current + 1;
+    activeRequestSeqRef.current = seq;
+    const requestId = `mentor-${seq}-${Date.now()}`;
+    const targetProviderId = selectedProviderId;
+
+    abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsLoading(true);
+    setInFlightProviderId(targetProviderId);
     setSubmittedPrompt(trimmed);
 
     try {
       const result = await executeMentorRequest(
         {
-          requestId: `mentor-${Date.now()}`,
-          providerId: selectedProviderId,
+          requestId,
+          providerId: targetProviderId,
           task: 'mentor-guidance',
           prompt: trimmed,
           topicIds: [],
         },
         controller.signal,
       );
+      if (activeRequestSeqRef.current !== seq) {
+        return;
+      }
       setResponse(result);
     } catch (err) {
+      if (activeRequestSeqRef.current !== seq) {
+        return;
+      }
       if ((err as {name?: string})?.name === 'AbortError') {
         setStatusNotice('Request cancelled.');
       } else if (err instanceof MentorApiError) {
@@ -155,8 +214,11 @@ export const MentorScreen = () => {
         setErrorMessage('Request failed while contacting the backend API.');
       }
     } finally {
-      abortControllerRef.current = null;
-      setIsLoading(false);
+      if (activeRequestSeqRef.current === seq) {
+        abortControllerRef.current = null;
+        setIsLoading(false);
+        setInFlightProviderId(null);
+      }
     }
   };
 
@@ -181,13 +243,13 @@ export const MentorScreen = () => {
                   : 'bg-primary/15 text-primary border-primary/30'
               }`}
             >
-              {isLiveSelected ? 'Live Mode (Server-Auth)' : 'Mock Mode (Simulated)'}
+              {isLiveSelected ? 'Live Mode (Disabled in Browser)' : 'Mock Mode (Simulated)'}
             </span>
             <button
               type="button"
               onClick={handleRefreshProviders}
               disabled={isCheckingProviders || isLoading}
-              className="px-3 py-1 rounded-full bg-surface-container-high text-xs font-medium text-on-surface-variant hover:text-white border border-white/10 flex items-center gap-1.5"
+              className="px-3 py-1 rounded-full bg-surface-container-high text-xs font-medium text-on-surface-variant hover:text-white border border-white/10 flex items-center gap-1.5 disabled:opacity-50"
             >
               <RefreshCw size={12} className={isCheckingProviders ? 'animate-spin' : ''} />
               <span>Check Providers</span>
@@ -202,14 +264,19 @@ export const MentorScreen = () => {
               <button
                 key={provider.id}
                 type="button"
+                disabled={isLoading}
                 onClick={() => setSelectedProviderId(provider.id)}
-                className={`flex-none px-4 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                className={`flex-none px-4 py-1.5 rounded-full text-xs font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                   isSelected
                     ? 'bg-surface-container-highest text-primary border-primary/40'
                     : 'bg-surface-container-high text-on-surface-variant border-white/5 hover:text-white'
                 }`}
               >
-                {provider.id} ({provider.mode === 'mock' ? 'simulated' : provider.enabled ? 'enabled' : 'disabled'})
+                {provider.id} (
+                {provider.mode === 'mock'
+                  ? 'simulated'
+                  : 'server-only'}
+                )
               </button>
             );
           })}
@@ -225,11 +292,30 @@ export const MentorScreen = () => {
           <ShieldAlert size={18} className="text-amber-300 shrink-0 mt-0.5" />
           <p className="text-xs text-on-surface-variant leading-relaxed">
             <span className="font-bold text-amber-200">Medical Privacy Warning:</span> Do not
-            enter patient names, MRNs, dates of birth, or identifiable patient information.
-            MedForge is an educational prototype only — not HIPAA/GDPR compliant or clinically
-            validated.
+            enter patient names, MRNs, dates of birth, or identifiable patient information. Live AI
+            providers transmit submitted input to external AI services. MedForge is an educational
+            prototype only — not HIPAA/GDPR compliant or clinically validated.
           </p>
         </div>
+
+        {isLiveSelected && (
+          <div
+            data-testid="live-browser-disabled-notice"
+            role="status"
+            className="rounded-2xl bg-surface-container-high border border-amber-400/30 p-4 text-xs text-on-surface-variant space-y-1.5"
+          >
+            <p className="font-bold text-amber-200">
+              Browser Live Execution Disabled (Server-Side Only)
+            </p>
+            <p>
+              Administrative Bearer tokens and live provider API keys are never stored in browser
+              storage or frontend bundles. Live execution in the browser stays disabled until an
+              authenticated user session mechanism exists. Use <span className="text-primary font-semibold">mock</span> mode
+              for interactive UI verification, or run server-side live examples via{' '}
+              <code>examples/provider-live-server-execution.ts</code>.
+            </p>
+          </div>
+        )}
 
         {statusNotice && (
           <div
@@ -311,7 +397,7 @@ export const MentorScreen = () => {
               <Loader2 size={20} className="text-primary animate-spin" />
               <div>
                 <p className="text-sm font-bold text-white">
-                  Executing {selectedProvider.id} request...
+                  Executing {inFlightProviderId ?? selectedProvider.id} request...
                 </p>
                 <p className="text-xs text-on-surface-variant">
                   Waiting for backend validation and structured response
@@ -424,7 +510,7 @@ export const MentorScreen = () => {
             />
             <button
               type="submit"
-              disabled={isLoading || !promptInput.trim()}
+              disabled={isLoading || isLiveSelected || !promptInput.trim()}
               aria-label="Submit educational prompt"
               className="w-10 h-10 flex items-center justify-center rounded-full bg-primary text-on-primary disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 transition-transform"
             >

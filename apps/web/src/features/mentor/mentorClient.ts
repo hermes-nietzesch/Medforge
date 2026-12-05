@@ -7,28 +7,15 @@ import {
   AIProviderRequest,
   AIProviderResponse,
   AIProviderResponseSchema,
+  ProviderAvailabilitySummary,
+  ProvidersListResponse,
+  ProvidersListResponseSchema,
   StructuredError,
   StructuredErrorSchema,
 } from '@medforge/schemas';
 
-export interface ApiProviderSummary {
-  id: string;
-  displayName: string;
-  mode: 'mock' | 'live';
-  configured: boolean;
-  enabled: boolean;
-  requiresCredentials: boolean;
-  model: string | null;
-}
-
-export interface ProvidersListResponse {
-  status: string;
-  educationalUseOnly: boolean;
-  clinicallyValidated: boolean;
-  liveAiEnabled: boolean;
-  defaultProvider: string;
-  providers: ApiProviderSummary[];
-}
+export type ApiProviderSummary = ProviderAvailabilitySummary;
+export type {ProvidersListResponse};
 
 export class MentorApiError extends Error {
   readonly structured: StructuredError;
@@ -46,6 +33,23 @@ function resolveApiBaseUrl(): string {
   return configured ? configured.replace(/\/+$/, '') : '';
 }
 
+async function parseJsonSafely(res: Response): Promise<{ok: true; data: unknown} | {ok: false}> {
+  let rawText: string;
+  try {
+    rawText = await res.text();
+  } catch {
+    return {ok: false};
+  }
+  if (!rawText.trim()) {
+    return {ok: false};
+  }
+  try {
+    return {ok: true, data: JSON.parse(rawText) as unknown};
+  } catch {
+    return {ok: false};
+  }
+}
+
 export async function fetchAvailableProviders(signal?: AbortSignal): Promise<ProvidersListResponse> {
   const res = await fetch(`${resolveApiBaseUrl()}/api/v1/providers`, {
     method: 'GET',
@@ -53,7 +57,17 @@ export async function fetchAvailableProviders(signal?: AbortSignal): Promise<Pro
     signal,
   });
 
+  const jsonResult = await parseJsonSafely(res);
+
   if (!res.ok) {
+    if (jsonResult.ok && typeof jsonResult.data === 'object' && jsonResult.data !== null) {
+      const parsedErr = StructuredErrorSchema.safeParse(
+        (jsonResult.data as {error?: unknown}).error,
+      );
+      if (parsedErr.success) {
+        throw new MentorApiError(parsedErr.data);
+      }
+    }
     throw new MentorApiError({
       code: 'PROVIDERS_FETCH_FAILED',
       message: `Unable to load provider availability (HTTP ${res.status}).`,
@@ -62,7 +76,26 @@ export async function fetchAvailableProviders(signal?: AbortSignal): Promise<Pro
     });
   }
 
-  return (await res.json()) as ProvidersListResponse;
+  if (!jsonResult.ok) {
+    throw new MentorApiError({
+      code: 'MALFORMED_API_RESPONSE',
+      message: 'Backend returned malformed non-JSON provider availability data.',
+      category: 'provider',
+      retryable: false,
+    });
+  }
+
+  const validated = ProvidersListResponseSchema.safeParse(jsonResult.data);
+  if (!validated.success) {
+    throw new MentorApiError({
+      code: 'MALFORMED_API_RESPONSE',
+      message: 'Provider availability payload failed runtime schema validation.',
+      category: 'provider',
+      retryable: false,
+    });
+  }
+
+  return validated.data;
 }
 
 export async function executeMentorRequest(
@@ -76,13 +109,15 @@ export async function executeMentorRequest(
     signal,
   });
 
-  const payload = (await res.json()) as {error?: unknown} | unknown;
+  const jsonResult = await parseJsonSafely(res);
 
   if (!res.ok) {
-    const errPayload = (payload as {error?: unknown})?.error;
-    const parsedErr = StructuredErrorSchema.safeParse(errPayload);
-    if (parsedErr.success) {
-      throw new MentorApiError(parsedErr.data);
+    if (jsonResult.ok && typeof jsonResult.data === 'object' && jsonResult.data !== null) {
+      const errPayload = (jsonResult.data as {error?: unknown}).error;
+      const parsedErr = StructuredErrorSchema.safeParse(errPayload);
+      if (parsedErr.success) {
+        throw new MentorApiError(parsedErr.data);
+      }
     }
     throw new MentorApiError({
       code: 'API_REQUEST_FAILED',
@@ -92,5 +127,33 @@ export async function executeMentorRequest(
     });
   }
 
-  return AIProviderResponseSchema.parse(payload);
+  if (!jsonResult.ok) {
+    throw new MentorApiError({
+      code: 'MALFORMED_API_RESPONSE',
+      message: 'Backend returned non-JSON output for AI execution.',
+      category: 'provider',
+      retryable: false,
+    });
+  }
+
+  const parsedResponse = AIProviderResponseSchema.safeParse(jsonResult.data);
+  if (!parsedResponse.success) {
+    throw new MentorApiError({
+      code: 'MALFORMED_API_RESPONSE',
+      message: 'Backend AI response failed runtime schema validation.',
+      category: 'provider',
+      retryable: false,
+    });
+  }
+
+  if (parsedResponse.data.requestId !== request.requestId) {
+    throw new MentorApiError({
+      code: 'MISMATCHED_RESPONSE_ID',
+      message: 'Backend returned a response for a different request identifier.',
+      category: 'provider',
+      retryable: false,
+    });
+  }
+
+  return parsedResponse.data;
 }

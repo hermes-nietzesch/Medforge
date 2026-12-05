@@ -8,36 +8,71 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
 
-const FORBIDDEN_SERVER_IMPORTS = [
+const FORBIDDEN_SERVER_SPECIFIERS = [
   '@medforge/providers-server',
   '@medforge/api',
   '@anthropic-ai/sdk',
   '@google/genai',
   'openai',
+  'hono',
+  '@hono/node-server',
 ];
 
+const FORBIDDEN_PATH_SEGMENTS = [
+  '/packages/providers-server',
+  '/apps/api',
+  '/node_modules/@anthropic-ai/sdk',
+  '/node_modules/@google/genai',
+  '/node_modules/openai',
+  '/node_modules/hono',
+  '/node_modules/@hono/node-server',
+];
+
+function stripQueryAndHash(id: string): string {
+  return id.split('?')[0].split('#')[0];
+}
+
+function assertNotForbiddenTarget(rawTarget: string, originalSource: string): void {
+  const normalized = stripQueryAndHash(rawTarget).replace(/\\/g, '/');
+
+  for (const forbidden of FORBIDDEN_SERVER_SPECIFIERS) {
+    if (normalized === forbidden || normalized.startsWith(`${forbidden}/`)) {
+      throw new Error(
+        `Security policy violation: "@medforge/web" cannot import server-only module "${originalSource}".`,
+      );
+    }
+  }
+
+  for (const segment of FORBIDDEN_PATH_SEGMENTS) {
+    if (normalized.includes(`${segment}/`) || normalized.endsWith(segment)) {
+      throw new Error(
+        `Security policy violation: "@medforge/web" cannot import server-only path "${originalSource}".`,
+      );
+    }
+  }
+}
+
 /**
- * Bundler-level safeguard preventing server-only packages or live AI SDKs
- * from entering the client browser bundle.
+ * Bundler-level safeguard preventing server-only packages, backend API code,
+ * or live AI vendor SDKs from entering the client browser bundle via static imports,
+ * dynamic imports, side-effect imports, re-exports, aliases, or relative paths.
  */
-function forbidServerOnlyImports(): Plugin {
+export function forbidServerOnlyImports(): Plugin {
   return {
     name: 'medforge-forbid-server-only-imports',
     enforce: 'pre',
-    resolveId(source) {
-      const normalized = source.replace(/\\/g, '/');
-      for (const forbidden of FORBIDDEN_SERVER_IMPORTS) {
-        if (
-          normalized === forbidden ||
-          normalized.startsWith(`${forbidden}/`) ||
-          normalized.includes('/packages/providers-server') ||
-          normalized.includes('/apps/api')
-        ) {
-          throw new Error(
-            `Security policy violation: "@medforge/web" cannot import server-only module "${source}".`,
-          );
-        }
+    resolveId(source, importer) {
+      assertNotForbiddenTarget(source, source);
+      const clean = stripQueryAndHash(source);
+      if (clean.startsWith('.') && importer) {
+        const cleanImporter = stripQueryAndHash(importer);
+        const resolved = path.resolve(path.dirname(cleanImporter), clean);
+        assertNotForbiddenTarget(resolved, source);
       }
+      return null;
+    },
+    load(id) {
+      assertNotForbiddenTarget(id, id);
       return null;
     },
   };
