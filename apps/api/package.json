@@ -25,6 +25,8 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "@medforge/core": "*",
+    "@medforge/knowledge": "*",
+    "@medforge/knowledge-server": "*",
     "@medforge/providers": "*",
     "@medforge/providers-server": "*",
     "@medforge/schemas": "*",

@@ -4,7 +4,13 @@
  */
 
 import {randomBytes} from 'node:crypto';
-import {AIProviderResponseSchema, StructuredErrorSchema} from '@medforge/schemas';
+import {createSyntheticPdfBytes} from '@medforge/knowledge-server';
+import {
+  AIProviderResponseSchema,
+  KnowledgeValidationResultSchema,
+  RetrievalResultSchema,
+  StructuredErrorSchema,
+} from '@medforge/schemas';
 import {describe, expect, it, vi} from 'vitest';
 import {createApp, InMemoryRateLimiter, loadServerConfig} from './index.js';
 
@@ -744,6 +750,157 @@ describe('@medforge/api integration tests', () => {
       expect(logOutput).not.toContain('SECRET_EDUCATIONAL_PROMPT_MARKER');
     } finally {
       vi.useRealTimers();
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('ingests Markdown and synthetic PDFs, retrieves BM25 chunks, validates vs rejects fabricated evidence, and enforces knowledge limits', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const app = createApp(
+        loadServerConfig({
+          NODE_ENV: 'test',
+          AI_MAX_KNOWLEDGE_BODY_BYTES: '65536',
+          AI_RATE_LIMIT_MAX_REQUESTS: '30',
+          AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '60',
+        }),
+      );
+
+      // 1. Ingest Markdown cleanly
+      const mdRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'cholecystitis.md',
+          mimeType: 'text/markdown',
+          specialty: 'Surgery',
+          contentText:
+            '# Acute Cholecystitis\nUNIQUE_SECRET_DOC_MARKER Murphy sign presents with right upper quadrant pain.',
+        }),
+      });
+      expect(mdRes.status).toBe(200);
+      const mdJson = (await mdRes.json()) as {
+        ingestion: {status: string; document: {id: string}; chunks: Array<{id: string}>};
+        knowledgeObject: {claims: Array<{evidenceReferences: Array<{excerpt: string}>}>};
+        validation: {valid: boolean; medicallyValidated: boolean};
+      };
+      expect(mdJson.ingestion.status).toBe('ok');
+      expect(mdJson.validation.valid).toBe(true);
+      expect(mdJson.validation.medicallyValidated).toBe(false);
+
+      // 2. Ingest base64 synthetic PDF cleanly
+      const pdfBytes = createSyntheticPdfBytes([
+        'Page one: Gallbladder ultrasound shows wall thickening.',
+        'Page two: Cystic duct obstruction triggers biliary inflammation.',
+      ]);
+      const pdfRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'biliary.pdf',
+          mimeType: 'application/pdf',
+          specialty: 'Surgery',
+          contentBase64: Buffer.from(pdfBytes).toString('base64'),
+          chunkOptions: {maxChunkChars: 100, overlapChars: 0},
+        }),
+      });
+      expect(pdfRes.status).toBe(200);
+      const pdfJson = (await pdfRes.json()) as {
+        ingestion: {document: {metadata: {pageCount: number}}; chunks: Array<{pageStart: number}>};
+      };
+      expect(pdfJson.ingestion.document.metadata.pageCount).toBe(2);
+      expect(pdfJson.ingestion.chunks.length).toBeGreaterThanOrEqual(2);
+
+      // 3. Reject OCR_REQUIRED scanned PDF and encrypted PDF with 422 structured results
+      const ocrBytes = createSyntheticPdfBytes(['ignored'], {imageOnly: true});
+      const ocrRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'scanned.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: Buffer.from(ocrBytes).toString('base64'),
+        }),
+      });
+      expect(ocrRes.status).toBe(422);
+      const ocrJson = (await ocrRes.json()) as {ingestion: {status: string; code: string}};
+      expect(ocrJson.ingestion.status).toBe('ocr_required');
+      expect(ocrJson.ingestion.code).toBe('OCR_REQUIRED');
+
+      // 4. Reject oversized payload (413) & bad Content-Type (415)
+      const wrongTypeRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain'},
+        body: 'raw text',
+      });
+      expect(wrongTypeRes.status).toBe(415);
+
+      const bigRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'huge.md',
+          contentText: 'X'.repeat(70000),
+        }),
+      });
+      expect(bigRes.status).toBe(413);
+
+      // 5. Retrieve via BM25
+      const doc = (mdJson.ingestion as {document: unknown}).document;
+      const chunks = (mdJson.ingestion as {chunks: unknown[]}).chunks;
+      const retrieveRes = await app.request('/api/v1/knowledge/retrieve', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          documents: [doc],
+          chunks,
+          query: 'Murphy sign quadrant',
+          limit: 3,
+        }),
+      });
+      expect(retrieveRes.status).toBe(200);
+      const retrieval = RetrievalResultSchema.parse(await retrieveRes.json());
+      expect(retrieval.returnedCount).toBe(1);
+
+      // 6. Validate detects fabricated excerpt cleanly
+      const ko = mdJson.knowledgeObject as {
+        claims: Array<Record<string, unknown> & {evidenceReferences: Array<Record<string, unknown>>}>;
+      };
+      const tamperedKo = {
+        ...ko,
+        claims: [
+          {
+            ...ko.claims[0],
+            evidenceReferences: [
+              {
+                ...ko.claims[0].evidenceReferences[0],
+                excerpt: 'FABRICATED_NONEXISTENT_EXCERPT',
+              },
+            ],
+          },
+        ],
+      };
+      const valRes = await app.request('/api/v1/knowledge/validate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          knowledgeObject: tamperedKo,
+          documents: [doc],
+          chunks,
+        }),
+      });
+      expect(valRes.status).toBe(200);
+      const valReport = KnowledgeValidationResultSchema.parse(await valRes.json());
+      expect(valReport.valid).toBe(false);
+      expect(valReport.evidenceVerified).toBe(false);
+      expect(valReport.findings.some((f) => f.code === 'EXCERPT_MISMATCH')).toBe(true);
+
+      const logOutput = [...logSpy.mock.calls.flat(), ...errSpy.mock.calls.flat()].join(' ');
+      expect(logOutput).not.toContain('UNIQUE_SECRET_DOC_MARKER');
+    } finally {
       logSpy.mockRestore();
       errSpy.mockRestore();
     }

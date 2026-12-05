@@ -3,6 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  buildDeterministicKnowledgeObject,
+  retrieveChunks,
+  validateKnowledgeObject,
+} from '@medforge/knowledge';
+import {DEFAULT_INGESTION_LIMITS, ingestDocumentBuffer} from '@medforge/knowledge-server';
 import {ProviderError} from '@medforge/providers';
 import {
   createAIOrchestrator,
@@ -13,10 +19,15 @@ import {
 import {
   AIProviderRequestSchema,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
+  DocumentChunkSchema,
+  RetrievalQuerySchema,
+  SourceDocumentSchema,
+  StableIdSchema,
   StructuredErrorSchema,
 } from '@medforge/schemas';
-import {Hono} from 'hono';
+import {Context, Hono} from 'hono';
 import {cors} from 'hono/cors';
+import {z} from 'zod';
 import {loadServerConfig, ServerConfig} from './config.js';
 import {
   ConcurrencyLimiter,
@@ -33,6 +44,45 @@ export interface CreateAppOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
 }
+
+const KnowledgeIngestBodySchema = z
+  .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    fileName: z.string().trim().min(1).max(200).optional(),
+    mimeType: z.string().trim().min(1).max(120).optional(),
+    specialty: z.string().trim().min(1).max(100).optional(),
+    contentText: z.string().optional(),
+    contentBase64: z.string().optional(),
+    chunkOptions: z
+      .object({
+        maxChunkChars: z.number().int().min(100).max(4000).optional(),
+        overlapChars: z.number().int().min(0).max(1000).optional(),
+      })
+      .optional(),
+  })
+  .superRefine((body, ctx) => {
+    if (!body.contentText && !body.contentBase64) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Either contentText or contentBase64 must be provided.',
+      });
+    }
+  });
+
+const KnowledgeRetrieveBodySchema = z.object({
+  documents: z.array(SourceDocumentSchema).max(50),
+  chunks: z.array(DocumentChunkSchema).max(500),
+  query: RetrievalQuerySchema.shape.query,
+  limit: RetrievalQuerySchema.shape.limit,
+  specialty: z.string().trim().min(1).optional(),
+  documentIds: z.array(StableIdSchema).max(50).optional(),
+});
+
+const KnowledgeValidateBodySchema = z.object({
+  knowledgeObject: z.unknown(),
+  documents: z.array(SourceDocumentSchema).max(50),
+  chunks: z.array(DocumentChunkSchema).max(500),
+});
 
 function mapProviderErrorStatus(error: ProviderError): 400 | 401 | 403 | 408 | 429 | 500 | 502 | 503 | 504 {
   switch (error.structured.category) {
@@ -123,6 +173,9 @@ export function createApp(
         'GET /api/v1/capabilities',
         'GET /api/v1/providers',
         'POST /api/v1/ai/execute',
+        'POST /api/v1/knowledge/ingest',
+        'POST /api/v1/knowledge/retrieve',
+        'POST /api/v1/knowledge/validate',
       ],
       limits: {
         maxRequestBodyBytes: config.maxRequestBodyBytes,
@@ -136,12 +189,18 @@ export function createApp(
         rateLimitWindowMs: config.rateLimitWindowMs,
         rateLimitMaxBuckets: config.rateLimitMaxBuckets,
         maxConcurrentLiveRequests: config.maxConcurrentLiveRequests,
+        maxKnowledgeBodyBytes: config.maxKnowledgeBodyBytes,
+        knowledgeMaxPdfPages: config.knowledgeMaxPdfPages,
+        knowledgeMaxExtractedChars: config.knowledgeMaxExtractedChars,
+        knowledgeExtractionTimeoutMs: config.knowledgeExtractionTimeoutMs,
       },
       frameworkComponents: [
         {name: '@medforge/web', role: 'frontend-reference-app', status: 'prototype'},
-        {name: '@medforge/api', role: 'http-service', status: 'sprint-1-orchestration'},
+        {name: '@medforge/api', role: 'http-service', status: 'sprint-2-knowledge-enabled'},
         {name: '@medforge/schemas', role: 'runtime-contracts', status: 'implemented'},
         {name: '@medforge/core', role: 'deterministic-utilities', status: 'implemented'},
+        {name: '@medforge/knowledge', role: 'deterministic-knowledge-engine', status: 'implemented'},
+        {name: '@medforge/knowledge-server', role: 'server-only-document-ingestion', status: 'implemented'},
         {name: '@medforge/providers', role: 'provider-abstraction', status: 'implemented'},
         {
           name: '@medforge/providers-server',
@@ -355,6 +414,188 @@ export function createApp(
         releaseSlotOnce();
       }
     }
+  });
+
+  async function readAndRateLimitJson(
+    c: Context,
+    maxBytes: number,
+  ): Promise<{ok: true; json: unknown} | {ok: false; response: Response}> {
+    if (!isSupportedJsonContentType(c.req.header('content-type'))) {
+      const error = StructuredErrorSchema.parse({
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: 'Content-Type must be application/json (UTF-8).',
+        category: 'validation',
+        retryable: false,
+      });
+      return {ok: false, response: c.json({error}, 415)};
+    }
+
+    const nowMs = nowFn();
+    const globalResult = globalRateLimiter.consume('global', nowMs);
+    if (!globalResult.allowed) {
+      c.header('Retry-After', String(globalResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Server global rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: globalResult.retryAfterSeconds,
+        details: {scope: 'global'},
+      });
+      return {ok: false, response: c.json({error}, 429)};
+    }
+
+    const rateResult = rateLimiter.consume('anonymous-local', nowMs);
+    if (!rateResult.allowed) {
+      c.header('Retry-After', String(rateResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Prototype rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: rateResult.retryAfterSeconds,
+        details: {scope: 'identity'},
+      });
+      return {ok: false, response: c.json({error}, 429)};
+    }
+
+    const bodyResult = await readBoundedJsonBody(c.req.raw, maxBytes);
+    if (!bodyResult.ok) {
+      return {ok: false, response: c.json({error: bodyResult.error}, bodyResult.status)};
+    }
+
+    try {
+      return {ok: true, json: JSON.parse(bodyResult.text) as unknown};
+    } catch {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_JSON',
+        message: 'Request body must be valid JSON.',
+        category: 'validation',
+        retryable: false,
+      });
+      return {ok: false, response: c.json({error}, 400)};
+    }
+  }
+
+  app.post('/api/v1/knowledge/ingest', async (c) => {
+    const preflight = await readAndRateLimitJson(c, config.maxKnowledgeBodyBytes);
+    if (!preflight.ok) {
+      return preflight.response;
+    }
+
+    const parsedBody = KnowledgeIngestBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_KNOWLEDGE_REQUEST',
+        message: 'Request payload failed knowledge ingestion validation.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const body = parsedBody.data;
+    let buffer: Uint8Array;
+    if (body.contentBase64 !== undefined) {
+      const cleaned = body.contentBase64.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
+        const error = StructuredErrorSchema.parse({
+          code: 'INVALID_BASE64_PAYLOAD',
+          message: 'contentBase64 must be valid base64-encoded document data.',
+          category: 'validation',
+          retryable: false,
+        });
+        return c.json({error}, 400);
+      }
+      buffer = new Uint8Array(Buffer.from(cleaned, 'base64'));
+    } else {
+      buffer = new TextEncoder().encode(body.contentText ?? '');
+    }
+
+    const ingestion = await ingestDocumentBuffer({
+      buffer,
+      fileName: body.fileName,
+      declaredMimeType: body.mimeType,
+      title: body.title,
+      specialty: body.specialty,
+      limits: {
+        maxFileBytes: DEFAULT_INGESTION_LIMITS.maxFileBytes,
+        maxPages: config.knowledgeMaxPdfPages,
+        maxExtractedChars: config.knowledgeMaxExtractedChars,
+        extractionTimeoutMs: config.knowledgeExtractionTimeoutMs,
+      },
+      chunkOptions: body.chunkOptions,
+      signal: c.req.raw.signal,
+    });
+
+    if (ingestion.status !== 'ok' || !ingestion.document) {
+      return c.json({ingestion}, 422);
+    }
+
+    const knowledgeObject = buildDeterministicKnowledgeObject({
+      document: ingestion.document,
+      chunks: ingestion.chunks,
+    });
+    const validation = validateKnowledgeObject(
+      knowledgeObject,
+      [ingestion.document],
+      ingestion.chunks,
+    );
+
+    return c.json({ingestion, knowledgeObject, validation}, 200);
+  });
+
+  app.post('/api/v1/knowledge/retrieve', async (c) => {
+    const preflight = await readAndRateLimitJson(c, config.maxKnowledgeBodyBytes);
+    if (!preflight.ok) {
+      return preflight.response;
+    }
+
+    const parsedBody = KnowledgeRetrieveBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_RETRIEVAL_REQUEST',
+        message: 'Request payload failed retrieval request validation.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const data = parsedBody.data;
+    const result = retrieveChunks(data.chunks, data.documents, {
+      query: data.query,
+      limit: data.limit,
+      specialty: data.specialty,
+      documentIds: data.documentIds,
+    });
+
+    return c.json(result, 200);
+  });
+
+  app.post('/api/v1/knowledge/validate', async (c) => {
+    const preflight = await readAndRateLimitJson(c, config.maxKnowledgeBodyBytes);
+    if (!preflight.ok) {
+      return preflight.response;
+    }
+
+    const parsedBody = KnowledgeValidateBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_VALIDATION_REQUEST',
+        message: 'Request payload failed knowledge validation request schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const data = parsedBody.data;
+    const result = validateKnowledgeObject(data.knowledgeObject, data.documents, data.chunks);
+    return c.json(result, 200);
   });
 
   app.notFound((c) => {
