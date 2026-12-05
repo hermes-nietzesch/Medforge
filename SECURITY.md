@@ -19,19 +19,20 @@ If you discover a security vulnerability, credential leak, or unsafe configurati
 MedForge enforces structural separation between browser code and live AI provider credentials:
 
 1. **Dedicated Server-Only Package (`@medforge/providers-server`):** All live SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live exclusively in `packages/providers-server`. `@medforge/providers` contains only shared contracts, `ProviderRegistry`, and the credential-free `MockAIProvider`.
-2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` fails the Vite build immediately if `@medforge/web` attempts to import `@medforge/providers-server`, `@medforge/api`, or any live AI SDK.
+2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` checks both `resolveId()` and post-resolution `load()` hooks to fail builds immediately on static, dynamic, side-effect, re-export, alias, or relative imports targeting `@medforge/providers-server`, `@medforge/api`, `hono`, `@hono/node-server`, or any live AI SDK (verified via real negative Vite build tests in `apps/web/src/security.test.ts`).
 3. **Runtime Execution Guard (`assertServerRuntime`):** Server-only constructors, `loadProviderConfig`, `createServerProviderRegistry`, `AIOrchestrator`, and adapter `execute()` methods throw `BROWSER_EXECUTION_FORBIDDEN` if executed when `window` or `document` is defined.
 4. **Automated Boundary & CI Checks:**
-   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, `require()`, and relative-path import bypasses across all 6 workspaces and `examples/*.ts`.
+   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 6 workspaces and `examples/*.ts`.
    - GitHub Actions CI builds `@medforge/web` with sentinel API keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) and fails if any sentinel or server-only SDK identifier appears in `apps/web/dist/`.
-5. **No `VITE_*` Secrets & No Credentials in Logs/Responses:** API keys are loaded strictly server-side in `loadProviderConfig()`, raw SDK errors are sanitized by `normalizeProviderSdkError()`, and prompts/responses/keys are never emitted in routine logs or API responses.
+5. **No `VITE_*` Secrets & No Credentials in Logs/Responses:** API keys are loaded strictly server-side in `loadProviderConfig()`, raw SDK errors are sanitized by `normalizeProviderSdkError()`, and prompts/context/topicIds/responses/keys are never emitted in routine logs or API responses.
 
-## Backend Execution & Abuse Controls (`@medforge/api`)
+## Backend Execution & Abuse Controls (`@medforge/api` & `@medforge/providers-server`)
 
-- **Explicit Live Gate:** `ENABLE_LIVE_AI` defaults to `false`; non-`mock` execution fails closed with `403 LIVE_AI_DISABLED`.
-- **Authentication:** Any live request requires server-configured `AI_API_AUTH_TOKEN` (`>= 16` chars) and a constant-time verified `Authorization: Bearer <token>` header. CORS is never treated as authentication.
-- **Rate & Concurrency Limits:** `InMemoryRateLimiter` (ignoring spoofed `X-Forwarded-For`/`X-Real-IP` headers) and `ConcurrencyLimiter` protect single-instance development deployments. **Note:** In-memory limits are not distributed across multiple server instances.
-- **Clamped Limits:** Server config caps request body bytes, input bytes, `maxTokens`, timeout, and bounded transient retries.
+- **Explicit Live Gate & Browser Live Disabled:** `ENABLE_LIVE_AI` defaults to `false`; non-`mock` execution fails closed with `403 LIVE_AI_DISABLED`. In `@medforge/web`, browser-based live execution is explicitly disabled until an authenticated user session mechanism exists so administrative tokens never enter browser storage or bundles.
+- **Authentication:** Any live server request requires `AI_API_AUTH_TOKEN` (`>= 16` chars) and constant-time verified `Authorization: Bearer <token>`. CORS is a browser policy only and is never treated as authentication.
+- **Post-Auth Rate & Global Ceilings:** Authenticated rate-limit buckets are derived only **after** Bearer verification using canonicalized token digests; unauthenticated/mock requests share one `'anonymous-local'` bucket regardless of arbitrary `Authorization` or forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`). `InMemoryRateLimiter` enforces both per-identity and global (`AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS`) caps with bounded bucket capacity and periodic pruning for single-instance development only.
+- **Streaming Body-Size & Concurrency Limits:** `POST /api/v1/ai/execute` enforces `Content-Type: application/json`, validates `Content-Length`, and uses a bounded `ReadableStream` reader to cancel chunked or misleadingly labeled oversized bodies before buffering (`413 PAYLOAD_TOO_LARGE`). `ConcurrencyLimiter` holds live execution slots until upstream promises actually settle—including when a non-cooperative provider ignores `AbortSignal`.
+- **Hard Execution Deadlines & Expenditure Safety:** `AIOrchestrator` enforces a hard total deadline (`AI_REQUEST_TIMEOUT_MS`) covering all attempts and backoff, disables implicit SDK retries across all 3 SDKs, defaults `AI_MAX_RETRIES=0`, never auto-retries ambiguous timeouts (`408`/`504`/local deadline), and terminates retries whose `Retry-After` exceeds the remaining deadline. Local cancellation cannot guarantee termination of remote billable provider processing once sent.
 
 ## Medical Privacy & Safety
 

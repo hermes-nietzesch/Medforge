@@ -32,13 +32,19 @@ Live providers run **exclusively** inside `@medforge/providers-server` and `@med
 | `GOOGLE_MODEL` | _(unset)_ | Explicit Gemini model ID (e.g., `gemini-2.5-flash`) |
 | `OPENAI_API_KEY` | _(unset)_ | Server-side OpenAI API key |
 | `OPENAI_MODEL` | _(unset)_ | Explicit OpenAI model ID (e.g., `gpt-4.1-mini`) |
-| `AI_REQUEST_TIMEOUT_MS` | `15000` | Per-attempt execution timeout (`1000–120000` ms) |
+| `AI_REQUEST_TIMEOUT_MS` | `15000` | Total hard execution deadline covering all attempts and retry backoff (`1000–120000` ms) |
 | `AI_MAX_OUTPUT_TOKENS` | `1024` | Server ceiling clamping client `maxTokens` (`64–4096`) |
-| `AI_MAX_INPUT_BYTES` | `16384` | Max combined UTF-8 input bytes (`512–65536`) |
-| `AI_MAX_RETRIES` | `2` | Bounded retries for transient `429`/`5xx`/timeout errors (`0–3`) |
+| `AI_MAX_INPUT_BYTES` | `16384` | Max combined UTF-8 bytes across `prompt`, `contextText`, and `topicIds` (`512–65536`) |
+| `AI_MAX_RETRIES` | `0` | Optional retries for transient `429`/`5xx` errors (`0–3`; max upstream attempts = `AI_MAX_RETRIES + 1`, default `1`) |
 
-## 4. Retry & Expenditure Safeguards
+## 4. Retry, Cancellation & Expenditure Safeguards
 
 - **No silent fallback:** Requesting an unconfigured or disabled provider fails with `PROVIDER_NOT_FOUND` or `LIVE_AI_DISABLED` rather than silently routing to another paid vendor.
-- **Bounded retries:** Only `rate_limit`, `unavailable`, and `timeout` errors are retried (up to `AI_MAX_RETRIES`, honoring `Retry-After` up to 10s). Authentication failures (`401`/`403`), invalid schemas, and cancellations are never retried.
+- **Single retry authority (SDK retries disabled):** `@anthropic-ai/sdk` (`maxRetries: 0`), `openai` (`maxRetries: 0`), and `@google/genai` (`httpOptions: { retryOptions: { attempts: 1 } }`) have implicit SDK retries disabled so `AIOrchestrator` owns total attempts cleanly.
+- **Retries disabled by default & bounded (`maxAttempts = AI_MAX_RETRIES + 1`):** `AI_MAX_RETRIES` defaults to `0` (maximum `1` upstream attempt per request). When explicitly enabled (`1..3`, capping total attempts at `2..4`), only non-timeout transient `rate_limit` (`429`) and `unavailable` (`500`/`502`/`503`/`529`) errors are retried.
+- **No automatic timeout retry:** Local deadline expirations and HTTP `408`/`504` timeouts set `retryable: false` and are never automatically retried because the upstream vendor may already have processed or billed the request.
+- **Hard total deadline & `Retry-After` handling:** `AI_REQUEST_TIMEOUT_MS` governs the entire orchestration loop (provider calls plus backoff). Both numeric delta-seconds and HTTP-date `Retry-After` headers are honored; if the required delay equals or exceeds the remaining deadline, orchestration terminates immediately with a retryable `ProviderError` without issuing a premature retry.
+- **Cancellation limitations (no exactly-once billing guarantee):** Local deadline enforcement and `AbortSignal` cancellation reject the response promptly and prevent further attempts or late UI updates, **but cannot guarantee termination of remote billable provider processing** once an HTTP request has left the server. Concurrency slots remain held until hung upstream promises settle.
+- **Browser live execution disabled:** `@medforge/web` disables live provider submission in the browser until an authenticated user session mechanism exists. Use `examples/provider-live-server-execution.ts` on the server when testing authorized keys.
+- **Mocked vs. live verification:** All three live adapters are verified against mocked SDK clients; mocked tests do not establish live vendor API compatibility.
 - **Token reporting:** When providers return token counts, MedForge forwards `usage` (`inputTokens`, `outputTokens`, `totalTokens`) without fabricating dollar cost estimates.

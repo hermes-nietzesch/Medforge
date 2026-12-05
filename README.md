@@ -23,8 +23,9 @@ On `feat/ai-provider-integration` (Sprint 1), MedForge provides:
 
 - **Main Branch (`main`):** Sprint 0.2 (`0.2.0-dev`) — modular monorepo architecture merged.
 - **Active Development Branch (`feat/ai-provider-integration`):** Sprint 1 (`0.3.0-dev`) — provider-independent AI execution layer.
-- **Default AI Mode:** `AI_PROVIDER=mock`, `ENABLE_LIVE_AI=false`. Zero API credentials or paid accounts are required for local development, builds, tests, or CI.
-- **Live Adapter Verification Note:** All three live adapters (`AnthropicProvider`, `GeminiProvider`, `OpenAIProvider`) are implemented against official TypeScript SDKs and verified via mocked SDK integration tests; live network API execution requires explicit operator opt-in and credentials.
+- **Default AI Mode:** `AI_PROVIDER=mock`, `ENABLE_LIVE_AI=false`, `AI_MAX_RETRIES=0`. Zero API credentials or paid accounts are required for local development, builds, tests, or CI.
+- **Browser Live Execution Posture:** Browser-based live AI execution is explicitly disabled in `@medforge/web` until an authenticated user session mechanism exists. Use mock mode in the browser, or run authorized live requests server-side via [provider-live-server-execution.ts](examples/provider-live-server-execution.ts).
+- **Live Adapter Verification Note:** All three live adapters (`AnthropicProvider`, `GeminiProvider`, `OpenAIProvider`) are implemented against official TypeScript SDKs and verified via mocked SDK integration tests; mocked tests do not establish live vendor API compatibility, which requires explicit operator opt-in and credentials.
 
 ## Workspace Structure
 

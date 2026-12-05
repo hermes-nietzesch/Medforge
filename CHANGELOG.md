@@ -21,7 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Merged Sprint 0.2 (`feat/modular-architecture`) into `main` (`be9dac7`).
-- Strengthened `packages/core/src/boundaries.test.ts` to inspect static, side-effect, re-export, dynamic `import()`, `require()`, and relative-path bypasses across all 6 workspaces and `examples/*.ts`.
+- Hardened `AIOrchestrator` with total hard execution deadlines across attempts/backoff, non-cooperative provider timeout/cancellation rejection, zero leaked rejections, and settlement callbacks holding `ConcurrencyLimiter` slots until hung upstream promises finish.
+- Disabled implicit SDK retries across Anthropic (`maxRetries: 0`), OpenAI (`maxRetries: 0`), and Gemini (`httpOptions.retryOptions.attempts: 1`), set `AI_MAX_RETRIES=0` by default, eliminated auto-retries on ambiguous `408`/`504`/local timeouts, added RFC 7231 HTTP-date `Retry-After` parsing, and removed unsafe `as unknown as` SDK client casts.
+- Hardened `@medforge/api` to derive rate-limit buckets strictly after Bearer verification from canonicalized tokens, enforce a global request ceiling (`AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS`), bound/prune expired rate-limit buckets, validate `Content-Type`, and cancel oversized or misleadingly labeled chunked request streams before buffering.
+- Tightened `TopicIdSchema` to lowercase kebab-case internal identifiers, checked all transmitted user fields (`prompt`, `contextText`, `topicIds`) for size and PHI heuristics, strengthened `forbidServerOnlyImports()` (`resolveId` + `load`) with negative Vite bundler tests, and hardened `MentorScreen` / `mentorClient` against request cancellation races, stale responses, unmount leaks, malformed API payloads, and unsafe browser live execution.
+- Strengthened `packages/core/src/boundaries.test.ts` to inspect static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 6 workspaces and `examples/*.ts`.
 - Expanded `.env.example` and `.github/workflows/ci.yml` to verify all 6 workspaces, run offline examples, and guard `apps/web/dist/` against provider SDKs and multi-vendor credential sentinels.
 
 ## [0.2.0-dev] — Sprint 0.2: Modular Architecture Foundation (Merged to `main`)
