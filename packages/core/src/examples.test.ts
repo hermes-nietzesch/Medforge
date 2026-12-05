@@ -78,4 +78,43 @@ describe('Executable developer examples', () => {
     expect(liveGuardOut.example).toBe('provider-live-server-execution');
     expect(liveGuardOut.executed).toBe(false);
   });
+
+  it('runs all seven Sprint 2 deterministic & mock knowledge engine examples offline', () => {
+    const mdOut = runExample('examples/knowledge-markdown-ingestion.ts');
+    expect(mdOut.example).toBe('knowledge-markdown-ingestion');
+    expect(mdOut.status).toBe('ok');
+    expect(mdOut.clinicallyValidated).toBe(false);
+
+    const pdfOut = runExample('examples/knowledge-pdf-ingestion.ts');
+    expect(pdfOut.example).toBe('knowledge-pdf-ingestion');
+    expect(pdfOut.status).toBe('ok');
+    expect(pdfOut.pageCount).toBe(2);
+
+    const normOut = runExample('examples/knowledge-normalize-and-chunk.ts');
+    expect(normOut.example).toBe('knowledge-normalize-and-chunk');
+    expect(normOut.allSpansSliceExact).toBe(true);
+
+    const retOut = runExample('examples/knowledge-bm25-retrieval.ts');
+    expect(retOut.example).toBe('knowledge-bm25-retrieval');
+    expect(retOut.rankingMethod).toBe('bm25-lexical');
+    expect(retOut.returnedCount).toBe(1);
+
+    const valOut = runExample('examples/knowledge-object-validation.ts');
+    expect(valOut.example).toBe('knowledge-object-validation');
+    expect(valOut.valid).toBe(true);
+    expect(valOut.evidenceVerified).toBe(true);
+    expect(valOut.medicallyValidated).toBe(false);
+
+    const fabOut = runExample('examples/knowledge-fabricated-evidence-check.ts');
+    expect(fabOut.example).toBe('knowledge-fabricated-evidence-check');
+    expect(fabOut.valid).toBe(false);
+    expect(fabOut.evidenceVerified).toBe(false);
+    expect(fabOut.findingCodes).toContain('MISSING_DOCUMENT');
+
+    const enrichOut = runExample('examples/knowledge-mock-enrichment.ts');
+    expect(enrichOut.example).toBe('knowledge-mock-enrichment');
+    expect(enrichOut.executionMode).toBe('mock');
+    expect(enrichOut.simulated).toBe(true);
+    expect(enrichOut.medicallyValidated).toBe(false);
+  }, 20000);
 });
