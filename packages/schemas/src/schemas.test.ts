@@ -275,4 +275,122 @@ describe('@medforge/schemas', () => {
       }).success,
     ).toBe(false);
   });
+
+  describe('StudyPlan runtime integrity validation', () => {
+    const makeSession = (
+      id: string,
+      startTime: string,
+      endTime: string,
+      durationMinutes: number,
+      category: 'study' | 'clinical' | 'rest' | 'assessment',
+    ) => ({
+      id,
+      title: `Session ${id}`,
+      description: 'Synthetic study block',
+      startTime,
+      endTime,
+      durationMinutes,
+      category,
+      topicIds: [],
+      metadata: syntheticMetadata,
+    });
+
+    it('accepts a valid single-day StudyPlan with adjacent non-overlapping sessions', () => {
+      const plan = StudyPlanSchema.parse({
+        id: 'plan-valid-1',
+        title: 'Surgical Rotation Day',
+        planDate: '2026-12-05',
+        postingStartTime: '08:00',
+        postingEndTime: '15:00',
+        sessions: [
+          makeSession('s-1', '05:00', '07:00', 120, 'study'),
+          makeSession('s-2', '08:00', '15:00', 420, 'clinical'),
+          makeSession('s-3', '15:00', '15:30', 30, 'rest'),
+          makeSession('s-4', '17:00', '19:00', 120, 'study'),
+        ],
+        totalStudyMinutes: 240,
+        metadata: syntheticMetadata,
+      });
+
+      expect(plan.totalStudyMinutes).toBe(240);
+      expect(plan.sessions).toHaveLength(4);
+    });
+
+    it('rejects postingEndTime equal to or earlier than postingStartTime', () => {
+      const equalPosting = StudyPlanSchema.safeParse({
+        id: 'plan-bad-posting-1',
+        title: 'Invalid Posting',
+        planDate: '2026-12-05',
+        postingStartTime: '08:00',
+        postingEndTime: '08:00',
+        sessions: [],
+        totalStudyMinutes: 0,
+        metadata: syntheticMetadata,
+      });
+      expect(equalPosting.success).toBe(false);
+
+      const reversedPosting = StudyPlanSchema.safeParse({
+        id: 'plan-bad-posting-2',
+        title: 'Reversed Posting',
+        planDate: '2026-12-05',
+        postingStartTime: '15:00',
+        postingEndTime: '08:00',
+        sessions: [],
+        totalStudyMinutes: 0,
+        metadata: syntheticMetadata,
+      });
+      expect(reversedPosting.success).toBe(false);
+    });
+
+    it('rejects totalStudyMinutes that does not equal sum of study-category session durations', () => {
+      const mismatchedSum = StudyPlanSchema.safeParse({
+        id: 'plan-bad-sum',
+        title: 'Mismatched Study Sum',
+        planDate: '2026-12-05',
+        postingStartTime: '08:00',
+        postingEndTime: '15:00',
+        sessions: [
+          makeSession('s-1', '05:00', '07:00', 120, 'study'),
+          makeSession('s-2', '08:00', '15:00', 420, 'clinical'),
+        ],
+        totalStudyMinutes: 540,
+        metadata: syntheticMetadata,
+      });
+      expect(mismatchedSum.success).toBe(false);
+    });
+
+    it('rejects duplicate session IDs within a StudyPlan', () => {
+      const duplicateIds = StudyPlanSchema.safeParse({
+        id: 'plan-dup-ids',
+        title: 'Duplicate Session IDs',
+        planDate: '2026-12-05',
+        postingStartTime: '08:00',
+        postingEndTime: '15:00',
+        sessions: [
+          makeSession('s-dup', '05:00', '06:00', 60, 'study'),
+          makeSession('s-dup', '17:00', '18:00', 60, 'study'),
+        ],
+        totalStudyMinutes: 120,
+        metadata: syntheticMetadata,
+      });
+      expect(duplicateIds.success).toBe(false);
+    });
+
+    it('rejects overlapping sessions within a single-day StudyPlan', () => {
+      const overlapping = StudyPlanSchema.safeParse({
+        id: 'plan-overlap',
+        title: 'Overlapping Sessions',
+        planDate: '2026-12-05',
+        postingStartTime: '08:00',
+        postingEndTime: '15:00',
+        sessions: [
+          makeSession('s-1', '16:00', '18:00', 120, 'study'),
+          makeSession('s-2', '17:30', '19:00', 90, 'study'),
+        ],
+        totalStudyMinutes: 210,
+        metadata: syntheticMetadata,
+      });
+      expect(overlapping.success).toBe(false);
+    });
+  });
 });

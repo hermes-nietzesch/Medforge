@@ -181,7 +181,6 @@ describe('@medforge/core', () => {
         {id: 'r-1', questionId: 'q-1', selectedOptionId: 'b'},
         {id: 'r-1b', questionId: 'q-1', selectedOptionId: 'a'},
         {id: 'r-2', questionId: 'q-2', selectedOptionId: 'a'},
-        {id: 'r-unknown', questionId: 'q-999', selectedOptionId: 'a'},
       ]);
 
       expect(score.totalQuestions).toBe(3);
@@ -190,6 +189,29 @@ describe('@medforge/core', () => {
       expect(score.incorrectCount).toBe(1);
       expect(score.unansweredCount).toBe(1);
       expect(score.scorePercent).toBe(33.33);
+    });
+
+    it('rejects duplicate question identifiers', () => {
+      expect(() =>
+        calculateAssessmentScore([questions[0], {...questions[0]}], []),
+      ).toThrow(/Duplicate question identifier "q-1"/);
+    });
+
+    it('rejects responses whose selectedOptionId is not valid for the referenced question', () => {
+      expect(() =>
+        calculateAssessmentScore(questions, [
+          {id: 'r-invalid-opt', questionId: 'q-1', selectedOptionId: 'z'},
+          {id: 'r-valid-later', questionId: 'q-1', selectedOptionId: 'a'},
+        ]),
+      ).toThrow(/invalid optionId "z" for question "q-1"/);
+    });
+
+    it('rejects responses referencing an unknown questionId', () => {
+      expect(() =>
+        calculateAssessmentScore(questions, [
+          {id: 'r-unknown', questionId: 'q-999', selectedOptionId: 'a'},
+        ]),
+      ).toThrow(/unknown questionId "q-999"/);
     });
 
     it('returns 0% safely when question list is empty', () => {

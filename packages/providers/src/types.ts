@@ -25,6 +25,11 @@ export interface ProviderCapabilities {
   maxContextTokens: number;
 }
 
+/**
+ * Declarative configuration metadata describing a provider's intended execution boundary.
+ * Note: This interface is descriptive metadata only and does not itself enforce runtime
+ * or bundler-level credential isolation. Enforceable server-only isolation is planned for Sprint 1.
+ */
 export interface ProviderConfigBoundary {
   serverSideOnly: boolean;
   credentialEnvVar: string | null;
