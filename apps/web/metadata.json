@@ -1,0 +1,8 @@
+{
+  "name": "MedForge AI",
+  "description": "Open-source medical education prototype (v0.2.0-dev) showcasing modular study planning, note analysis, mentorship, and progress tracking UI using demonstration data. Not a clinically validated decision-support system.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}

@@ -8,12 +8,14 @@ import userEvent from '@testing-library/user-event';
 import {describe, expect, it, vi} from 'vitest';
 import App from './App';
 
-describe('MedForge AI prototype smoke tests', () => {
-  it('renders application shell, prototype disclaimer, and dashboard demo data', () => {
+describe('@medforge/web prototype smoke tests', () => {
+  it('renders application shell, local SVG avatar, prototype disclaimer, and dashboard demo data', () => {
     render(<App />);
 
     expect(screen.getByText('MedForge AI')).toBeInTheDocument();
     expect(screen.getByText('Demo Prototype')).toBeInTheDocument();
+    expect(screen.getByRole('img', {name: /MedForge prototype user avatar/i})).toBeInTheDocument();
+    expect(screen.queryByRole('img', {name: /User Profile/i})).not.toBeInTheDocument();
     expect(screen.getByRole('note', {name: /prototype disclaimer/i})).toHaveTextContent(
       /not a clinically validated decision-support system/i,
     );
@@ -30,6 +32,7 @@ describe('MedForge AI prototype smoke tests', () => {
     await user.click(within(nav).getByRole('button', {name: /^plan$/i}));
     expect(await screen.findByRole('heading', {name: /Today's Plan/i})).toBeInTheDocument();
     expect(screen.getByText('Sample Timetable')).toBeInTheDocument();
+    expect(screen.getByText(/Deterministic core calculation/i)).toBeInTheDocument();
 
     await user.click(within(nav).getByRole('button', {name: /^lab$/i}));
     expect(await screen.findByRole('heading', {name: /AI Lab/i})).toBeInTheDocument();
@@ -67,7 +70,7 @@ describe('MedForge AI prototype smoke tests', () => {
     expect(screen.queryByText(/GPT-4o/i)).not.toBeInTheDocument();
     expect(screen.getByText('No Live AI Model Connected')).toBeInTheDocument();
     expect(
-      screen.getByPlaceholderText(/Live AI chat is not connected in Sprint 0\.1 prototype/i),
+      screen.getByPlaceholderText(/Live AI chat is not connected/i),
     ).toBeDisabled();
   });
 

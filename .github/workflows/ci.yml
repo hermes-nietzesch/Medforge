@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   verify:
-    name: Install, Typecheck, Test, and Build
+    name: Install, Audit, Typecheck, Test, Build, and Examples
     runs-on: ubuntu-latest
 
     steps:
@@ -30,21 +30,32 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: TypeScript type check
+      - name: Dependency vulnerability audit gate (high/critical)
+        run: |
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=high
+
+      - name: Build reusable packages
+        run: npm run build:packages
+
+      - name: TypeScript type check across all workspaces
         run: npm run typecheck
 
-      - name: Run automated tests
+      - name: Run unit and integration tests across all workspaces
         run: npm test
 
-      - name: Build production bundle
+      - name: Build all apps and packages
         run: npm run build
 
-      - name: Verify GEMINI_API_KEY is not bundled into dist
+      - name: Execute developer examples
+        run: npm run examples
+
+      - name: Verify GEMINI_API_KEY is not bundled into web dist
         env:
           GEMINI_API_KEY: CI_LEAK_SENTINEL_TEST
         run: |
-          npm run build
-          if grep -R "CI_LEAK_SENTINEL_TEST" dist/; then
+          npm run build -w @medforge/web
+          if grep -R "CI_LEAK_SENTINEL_TEST" apps/web/dist/; then
             echo "ERROR: Sentinel API key leaked into client bundle!"
             exit 1
           fi

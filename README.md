@@ -3,124 +3,124 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml/badge.svg)](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml)
 
-> **Medical Education Prototype (`v0.1.0` — Sprint 0.1: Open-Source Foundation)**
+> **Medical Education Prototype (`0.2.0-dev` — Sprint 0.2: Modular Architecture Foundation)**
 >
 > **Educational & Informational Use Only:** MedForge AI is an early-stage educational software prototype displaying demonstration data. It is **not** a medical device, clinical decision-support system, or validated diagnostic/therapeutic tool. Do not use it for patient care or clinical decision-making.
 
 ## Project Overview
 
-MedForge AI is an open-source project working toward a modular, provider-independent medical education intelligence framework.
+MedForge AI is an open-source project evolving from a single-file React prototype into a modular, provider-independent medical education intelligence framework.
 
-In its current `0.1.0` state, the repository contains a React + TypeScript + Vite frontend prototype that demonstrates core learner workflows (dashboard overview, rotation study planner, note-analysis lab, mentorship interface, and specialty confidence tracking) using static demonstration data. Over subsequent sprints, this frontend is planned to evolve into the reference implementation for reusable, provider-independent medical education infrastructure.
+On `feat/modular-architecture` (Sprint 0.2), the repository is organized as an npm workspaces monorepo with:
 
-## Problem Statement
-
-Medical students and clinical trainees juggle demanding hospital postings, dense lecture handouts, question banks, and fragmented study tools. Most AI-assisted study prototypes are tightly coupled to a single model vendor, mix client-side presentation with provider credentials, and lack transparent boundaries between simulated UI mockups and validated educational workflows.
-
-MedForge aims to address these gaps by building:
-
-- A clean separation between educational UI workflows and server-side AI provider adapters.
-- Transparent, verifiable study-aid pipelines rather than black-box outputs.
-- Open-source infrastructure that educators, students, and developers can inspect, self-host, and extend without vendor lock-in.
+- Reusable, framework-independent TypeScript packages (`@medforge/schemas`, `@medforge/core`, `@medforge/providers`).
+- A modular React reference frontend (`@medforge/web`) consuming those shared packages.
+- A minimal Hono HTTP API service (`@medforge/api`) exposing `/health` and `/api/v1/capabilities`.
+- Standalone executable examples demonstrating package usage outside React.
 
 ## Current Development Status
 
-- **Version:** `0.1.0` (Sprint 0.1 — Open-Source Foundation)
-- **Stage:** Frontend Prototype (Demonstration Data Only)
-- **Live AI Status:** Disabled / Not Connected. No requests are sent to Anthropic, Google Gemini, OpenAI, or any external LLM API.
-- **Persistence & Auth:** Not yet implemented. Inputs and button actions in the UI do not persist to a database or call a backend.
+- **Main Branch (`main`):** Sprint 0.1 (`0.1.0`) — open-source foundation merged.
+- **Active Development Branch (`feat/modular-architecture`):** Sprint 0.2 (`0.2.0-dev`) — modular monorepo architecture.
+- **Live AI Status:** Disabled / Not Connected. No requests are sent to Anthropic, Google Gemini, OpenAI, or any external LLM API. Only the deterministic `MockAIProvider` exists.
+- **Persistence & Auth:** Not yet implemented.
 
-## Intended Users
+## Workspace Structure
 
-- **Medical Students & Clinical Trainees:** Exploring structured study scheduling, active recall workflows, and rotation-focused organization.
-- **Medical Educators & Curriculum Builders:** Evaluating open-source interfaces for case-based learning, MCQ/OSCE preparation, and study progress visualization.
-- **Open-Source Contributors & Engineers:** Building modular, provider-agnostic medical education tooling.
+```text
+Medforge/
+├── apps/
+│   ├── web/        # @medforge/web — modular React + Vite + Tailwind prototype
+│   └── api/        # @medforge/api — minimal Hono HTTP API (/health, /api/v1/capabilities)
+├── packages/
+│   ├── schemas/    # @medforge/schemas — Zod runtime schemas & TypeScript contracts
+│   ├── core/       # @medforge/core — pure deterministic medical study & scoring utilities
+│   └── providers/  # @medforge/providers — provider abstraction & deterministic MockAIProvider
+├── examples/       # Standalone executable scripts using @medforge/core & @medforge/schemas
+├── docs/           # Architecture, package boundaries, data contracts, quickstart, ADRs
+├── .github/        # GitHub Actions CI workflow
+├── LICENSE         # Apache License 2.0
+└── package.json    # Root npm workspace manifest (Node >=22.12.0)
+```
 
-## Existing Features vs. Planned Features
+## Implemented vs. Planned Features
 
-### Currently Implemented (`v0.1.0` Prototype)
+### Currently Implemented (`feat/modular-architecture`)
 
-All screens below are implemented in `src/App.tsx` with **static demonstration data**:
-
-- **Navigation Shell & Prototype Transparency:** Responsive top bar, bottom 5-tab navigation (`Dashboard`, `Plan`, `Lab`, `Mentor`, `Status`), and persistent educational prototype / non-clinical disclaimer banner.
-- **Dashboard (`dashboard`):** Displays sample confidence (`42%`), sample study streak (`7 Days`), condensed sample timetable items, and preview study tasks.
-- **AI Planner (`plan`):** Displays clinical posting hour inputs, extra commitment input, a preview trigger that reveals an offline demonstration notice, and a static sample timetable.
-- **AI Lab (`lab`):** Displays a non-functional upload dropzone preview alongside static sample surgical note summaries, high-yield facts, and placeholder MCQ/OSCE counts.
-- **AI Mentor (`mentor`):** Displays a static sample GI surgery conversation with disabled chat input and clear simulated-preview indicators.
-- **Progress Tracking (`progress`):** Displays a static 9-specialty confidence grid and illustrative sample weekly insights copy.
+- **Runtime Data Contracts (`@medforge/schemas`):** Zod-validated schemas and TypeScript types for study topics, objectives, sessions, plans, source references, learning materials, assessment questions/options/responses, specialty progress, provider requests/responses, and structured errors.
+- **Deterministic Core Engine (`@medforge/core`):** Framework-independent functions (`normalizeStudyTopics`, `createStudySession`, `calculateAvailableStudyTime`, `calculateAssessmentScore`, `aggregateProgressBySpecialty`).
+- **Provider Abstraction (`@medforge/providers`):** `AIProvider` contract, `ProviderError`, `AbortSignal` cancellation, descriptive credential-boundary metadata (with enforceable server-only isolation planned for Sprint 1), and `MockAIProvider` returning explicitly simulated offline outputs.
+- **Minimal API (`@medforge/api`):** Hono service implementing `GET /health`, `GET /api/v1/capabilities`, Zod-validated server env config, restricted CORS, and structured JSON errors.
+- **Modular Web App (`@medforge/web`):** Extracted `AppShell`, `TopBar`, `BottomNav`, `PrototypeBanner`, local SVG `DemoAvatar`, `StatusBadge`, 5 feature screens (`Dashboard`, `Plan`, `Lab`, `Mentor`, `Progress`), typed demonstration fixtures, and real-time deterministic study-window summary in the Planner powered by `@medforge/core`.
+- **Developer Examples (`examples/`):** Executable TypeScript examples for study-time calculation and assessment validation/scoring.
 
 ### Planned Features (Not Yet Implemented)
 
-The following capabilities are part of the target roadmap (`docs/ROADMAP.md`) and **do not exist yet**:
-
-- Server-side AI orchestration proxy and pluggable provider adapter interface (supporting multiple commercial and open-weight providers).
-- Real document/image ingestion pipeline for handwritten notes and PDF handouts.
-- Interactive MCQ bank, spaced-repetition / active-recall scheduling engine, and OSCE rubric workflows.
-- Persistent user storage, study session history, and real learner analytics calculations.
-- Educator review workflows and structured evaluation benchmarks.
+- Real server-side AI provider adapters (Anthropic, Google Gemini, OpenAI, local/open-weight servers) — planned for Sprint 1+.
+- Database persistence, user authentication, and file/OCR upload processing.
+- Interactive MCQ/OSCE quiz engine and spaced-repetition scheduling in the web UI.
+- Educator review workflows and clinical/educational evaluation benchmarks.
 
 ## Technology Stack
 
-- **Runtime & Package Manager:** Node.js `>=20.0.0` (verified on Node `v22.19.0` LTS), npm
-- **Frontend Framework:** React 19, TypeScript (`~5.8.2`)
-- **Build Tooling:** Vite 6 (`@vitejs/plugin-react`)
-- **Styling & Animation:** Tailwind CSS v4 (`@tailwindcss/vite`), `motion` (`motion/react`), `lucide-react`
-- **Testing:** Vitest, jsdom, React Testing Library (`@testing-library/react`, `@testing-library/jest-dom`, `@testing-library/user-event`)
-- **CI:** GitHub Actions (`.github/workflows/ci.yml`)
+- **Runtime & Workspaces:** Node.js `>=22.12.0` (LTS), npm workspaces
+- **Language:** TypeScript (`~5.8.2`)
+- **Validation:** Zod (`^4.6.7`)
+- **Frontend (`@medforge/web`):** React 19, Vite 8 (`^8.4.1`), Tailwind CSS v4, `motion`, `lucide-react`
+- **Backend (`@medforge/api`):** Hono (`^4.13.23`), `@hono/node-server` (`^2.1.11`)
+- **Testing & Execution:** Vitest (`^5.1.2`), jsdom, React Testing Library, `tsx` (`^4.23.15`)
 
 ## Installation
 
 ### Prerequisites
 
-- **Node.js `>=20.0.0`** (Node 22 LTS recommended)
+- **Node.js `>=22.12.0`** (Node 22 LTS recommended)
 - **npm** (included with Node.js)
 
-### Steps
+### Clone & Install from `main`
 
-1. Clone the repository and switch to the current development branch (`feat/open-source-foundation` is required until Sprint 0.1 is merged into `main`):
+```bash
+git clone https://github.com/hermes-nietzesch/Medforge.git
+cd Medforge
+npm ci
+```
 
-   ```bash
-   git clone https://github.com/hermes-nietzesch/Medforge.git
-   cd Medforge
-   git checkout feat/open-source-foundation
-   ```
+### Working on the Sprint 0.2 Modular Architecture Branch
 
-2. Install dependencies reproducibly from `package-lock.json`:
+Before Sprint 0.2 is merged into `main`, check out `feat/modular-architecture` after cloning:
 
-   ```bash
-   npm ci
-   ```
+```bash
+git clone https://github.com/hermes-nietzesch/Medforge.git
+cd Medforge
+git checkout feat/modular-architecture
+npm ci
+```
 
-3. (Optional) Inspect `.env.example`:
-
-   No `.env` file or API key is required to run the Sprint 0.1 prototype. See [SECURITY.md](SECURITY.md) for environment variable rules before configuring any future backend integrations.
+No `.env` file or API key is required to run the web prototype, API server, tests, or examples. See [SECURITY.md](SECURITY.md) for credential boundary rules.
 
 ## Development Commands
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Start Vite development server on port `3000` (`0.0.0.0`) |
-| `npm run build` | Build production bundle into `dist/` |
-| `npm run preview` | Preview the production build locally |
-| `npm run typecheck` | Run TypeScript type checking (`tsc --noEmit`) |
-| `npm run lint` | Alias for `tsc --noEmit` |
-| `npm test` | Run automated smoke and security tests via Vitest |
-| `npm run test:watch` | Run Vitest in interactive watch mode |
-| `npm run clean` | Remove the `dist/` build directory |
+| `npm run dev` / `npm run dev:web` | Start `@medforge/web` Vite dev server on port `3000` |
+| `npm run dev:api` | Start `@medforge/api` Hono server on `127.0.0.1:3001` |
+| `npm run build:packages` | Compile `@medforge/schemas`, `@medforge/core`, and `@medforge/providers` |
+| `npm run build` | Build all packages, `@medforge/api`, and `@medforge/web` |
+| `npm run typecheck` | Run TypeScript type checking across all workspaces |
+| `npm test` | Build packages and run all unit & integration tests |
+| `npm run test:unit` | Run tests for `schemas`, `core`, `providers`, and `web` |
+| `npm run test:integration` | Run `@medforge/api` HTTP integration tests |
+| `npm run examples` | Build packages and execute both examples under `examples/` |
+| `npm run clean` | Remove build outputs across root and workspaces |
 
-## Architecture Overview
+## Documentation
 
-Sprint 0.1 is a single-page Vite + React application (`src/App.tsx`, `src/types.ts`, `src/index.css`, `src/main.tsx`) with zero backend services and zero client-side API secrets.
-
-For full details on the current structure and the planned modular, provider-independent architecture, see:
-
+- [Developer Quickstart](docs/DEVELOPER_QUICKSTART.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
+- [Package Boundaries](docs/PACKAGE_BOUNDARIES.md)
+- [Data Contracts](docs/DATA_CONTRACTS.md)
+- [ADR 0001: Monorepo Architecture](docs/decisions/0001-monorepo-architecture.md)
 - [Project Roadmap](docs/ROADMAP.md)
-
-## Contributing
-
-Contributions are welcome once you have reviewed our workflow and standards:
-
 - [Contributing Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
@@ -128,9 +128,7 @@ Contributions are welcome once you have reviewed our workflow and standards:
 
 ## Licensing
 
-MedForge AI is licensed under the **Apache License 2.0** ([LICENSE](LICENSE), SPDX: `Apache-2.0`).
-
-For the full third-party dependency audit and maintainer approval record, see [docs/LICENSING_PROPOSAL.md](docs/LICENSING_PROPOSAL.md).
+MedForge AI is licensed under the **Apache License 2.0** ([LICENSE](LICENSE), SPDX: `Apache-2.0`). See [docs/LICENSING_PROPOSAL.md](docs/LICENSING_PROPOSAL.md) for the full third-party dependency audit and approval record.
 
 ## Medical Education Disclaimer
 
