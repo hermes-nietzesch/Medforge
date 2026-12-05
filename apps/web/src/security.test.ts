@@ -11,12 +11,14 @@ const webRoot = path.resolve(import.meta.dirname, '..');
 const repoRoot = path.resolve(webRoot, '../..');
 
 describe('@medforge/web security and boundary checks', () => {
-  it('does not inject API keys via Vite define in apps/web/vite.config.ts', () => {
+  it('forbids server-only imports and secret injection in apps/web/vite.config.ts', () => {
     const viteConfig = fs.readFileSync(path.join(webRoot, 'vite.config.ts'), 'utf8');
 
     expect(viteConfig).not.toMatch(/process\.env\.GEMINI_API_KEY/);
     expect(viteConfig).not.toMatch(/define\s*:/);
     expect(viteConfig).not.toMatch(/loadEnv/);
+    expect(viteConfig).toMatch(/forbidServerOnlyImports/);
+    expect(viteConfig).toMatch(/@medforge\/providers-server/);
   });
 
   it('keeps root .env.example free of real credentials and VITE_* secret variables', () => {
@@ -27,12 +29,16 @@ describe('@medforge/web security and boundary checks', () => {
     expect(envExample).not.toMatch(/^VITE_.*(?:KEY|SECRET|TOKEN|PASSWORD)=/m);
   });
 
-  it('does not import backend (@medforge/api) or external image URLs in frontend source', () => {
+  it('does not depend on @medforge/api, @medforge/providers-server, or live AI SDKs', () => {
     const appPkg = JSON.parse(
       fs.readFileSync(path.join(webRoot, 'package.json'), 'utf8'),
     ) as {dependencies?: Record<string, string>};
 
     expect(appPkg.dependencies?.['@medforge/api']).toBeUndefined();
+    expect(appPkg.dependencies?.['@medforge/providers-server']).toBeUndefined();
+    expect(appPkg.dependencies?.['@anthropic-ai/sdk']).toBeUndefined();
+    expect(appPkg.dependencies?.['@google/genai']).toBeUndefined();
+    expect(appPkg.dependencies?.['openai']).toBeUndefined();
 
     const topBar = fs.readFileSync(
       path.join(webRoot, 'src/components/TopBar.tsx'),

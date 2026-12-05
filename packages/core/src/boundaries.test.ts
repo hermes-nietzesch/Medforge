@@ -12,7 +12,8 @@ const repoRoot = path.resolve(import.meta.dirname, '../../..');
 interface WorkspaceRule {
   dir: string;
   allowedInternalDeps: string[];
-  forbiddenDeps: string[];
+  forbiddenSpecifiers: string[];
+  forbiddenRelativeSegments: string[];
 }
 
 const LIVE_AI_VENDOR_SDKS = ['@google/genai', '@anthropic-ai/sdk', 'openai'];
@@ -21,54 +22,91 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
   {
     dir: 'packages/schemas',
     allowedInternalDeps: [],
-    forbiddenDeps: [
+    forbiddenSpecifiers: [
       'react',
       'react-dom',
       'hono',
       '@hono/node-server',
       '@medforge/core',
       '@medforge/providers',
+      '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
       ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: [
+      'packages/core',
+      'packages/providers',
+      'packages/providers-server',
+      'apps/web',
+      'apps/api',
     ],
   },
   {
     dir: 'packages/core',
     allowedInternalDeps: ['@medforge/schemas'],
-    forbiddenDeps: [
+    forbiddenSpecifiers: [
       'react',
       'react-dom',
       'hono',
       '@hono/node-server',
       '@medforge/providers',
+      '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
       ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: [
+      'packages/providers',
+      'packages/providers-server',
+      'apps/web',
+      'apps/api',
     ],
   },
   {
     dir: 'packages/providers',
     allowedInternalDeps: ['@medforge/schemas'],
-    forbiddenDeps: [
+    forbiddenSpecifiers: [
       'react',
       'react-dom',
       'hono',
       '@hono/node-server',
+      '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
       ...LIVE_AI_VENDOR_SDKS,
     ],
+    forbiddenRelativeSegments: ['packages/providers-server', 'apps/web', 'apps/api'],
+  },
+  {
+    dir: 'packages/providers-server',
+    allowedInternalDeps: ['@medforge/schemas', '@medforge/core', '@medforge/providers'],
+    forbiddenSpecifiers: ['react', 'react-dom', 'hono', '@hono/node-server', '@medforge/web', '@medforge/api'],
+    forbiddenRelativeSegments: ['apps/web', 'apps/api'],
   },
   {
     dir: 'apps/api',
-    allowedInternalDeps: ['@medforge/schemas', '@medforge/core', '@medforge/providers'],
-    forbiddenDeps: ['react', 'react-dom', '@medforge/web', ...LIVE_AI_VENDOR_SDKS],
+    allowedInternalDeps: [
+      '@medforge/schemas',
+      '@medforge/core',
+      '@medforge/providers',
+      '@medforge/providers-server',
+    ],
+    forbiddenSpecifiers: ['react', 'react-dom', '@medforge/web', ...LIVE_AI_VENDOR_SDKS],
+    forbiddenRelativeSegments: ['apps/web'],
   },
   {
     dir: 'apps/web',
     allowedInternalDeps: ['@medforge/schemas', '@medforge/core'],
-    forbiddenDeps: ['@medforge/api', '@medforge/providers', 'hono', '@hono/node-server', ...LIVE_AI_VENDOR_SDKS],
+    forbiddenSpecifiers: [
+      '@medforge/api',
+      '@medforge/providers',
+      '@medforge/providers-server',
+      'hono',
+      '@hono/node-server',
+      ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: ['packages/providers-server', 'apps/api'],
   },
 ];
 
@@ -90,15 +128,33 @@ function collectSourceFiles(dir: string): string[] {
   return results;
 }
 
-describe('Monorepo package boundary enforcement across all 5 workspaces', () => {
+/**
+ * Extracts static imports, side-effect imports, re-exports, dynamic import(), and require() specifiers.
+ */
+function extractModuleSpecifiers(sourceCode: string): string[] {
+  const specifiers: string[] = [];
+  const patterns = [
+    /(?:import|export)\s+(?:type\s+)?(?:[^'"`]+?\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(sourceCode)) !== null) {
+      specifiers.push(match[1]);
+    }
+  }
+  return specifiers;
+}
+
+describe('Monorepo package boundary enforcement across all 6 workspaces', () => {
   it.each(WORKSPACE_RULES)(
-    '$dir declares only allowed internal deps and imports no forbidden packages',
+    '$dir enforces manifest and static/dynamic/re-export/relative import boundaries',
     (rule) => {
       const pkgJson = JSON.parse(
         fs.readFileSync(path.join(repoRoot, rule.dir, 'package.json'), 'utf8'),
       ) as {
         dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
         peerDependencies?: Record<string, string>;
       };
 
@@ -113,7 +169,7 @@ describe('Monorepo package boundary enforcement across all 5 workspaces', () => 
         }
       }
 
-      for (const forbidden of rule.forbiddenDeps) {
+      for (const forbidden of rule.forbiddenSpecifiers) {
         expect(declaredDeps.has(forbidden)).toBe(false);
       }
 
@@ -122,21 +178,45 @@ describe('Monorepo package boundary enforcement across all 5 workspaces', () => 
 
       for (const filePath of sourceFiles) {
         const content = fs.readFileSync(filePath, 'utf8');
-        for (const forbidden of rule.forbiddenDeps) {
-          const importPattern = new RegExp(`from\\s+['"]${forbidden}(?:/|['"])`);
-          expect(content).not.toMatch(importPattern);
+        const specifiers = extractModuleSpecifiers(content);
+
+        for (const spec of specifiers) {
+          for (const forbidden of rule.forbiddenSpecifiers) {
+            expect(spec === forbidden || spec.startsWith(`${forbidden}/`)).toBe(false);
+          }
+
+          if (spec.startsWith('.')) {
+            const resolved = path.resolve(path.dirname(filePath), spec).replace(/\\/g, '/');
+            for (const segment of rule.forbiddenRelativeSegments) {
+              expect(resolved.includes(`/${segment}/`) || resolved.endsWith(`/${segment}`)).toBe(
+                false,
+              );
+            }
+          }
         }
       }
     },
   );
 
   it('verifies developer examples consume only public @medforge/* entrypoints', () => {
-    const exampleFiles = ['examples/study-time-calculator.ts', 'examples/assessment-scorer.ts'];
+    const exampleFiles = [
+      'examples/study-time-calculator.ts',
+      'examples/assessment-scorer.ts',
+      'examples/provider-mock-execution.ts',
+      'examples/provider-registry-selection.ts',
+      'examples/provider-errors-and-cancellation.ts',
+      'examples/provider-live-server-execution.ts',
+    ];
 
     for (const relPath of exampleFiles) {
       const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
-      expect(content).not.toMatch(/from\s+['"]\.\.\/(?:packages|apps)\//);
-      expect(content).toMatch(/from\s+['"]@medforge\/(?:core|schemas)['"]/);
+      const specifiers = extractModuleSpecifiers(content);
+      for (const spec of specifiers) {
+        expect(spec.startsWith('..')).toBe(false);
+      }
+      expect(
+        specifiers.some((spec) => spec.startsWith('@medforge/')),
+      ).toBe(true);
     }
   });
 });
