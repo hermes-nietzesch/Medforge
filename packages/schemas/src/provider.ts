@@ -39,7 +39,37 @@ export const AIProviderTaskSchema = z.enum([
   'mentor-guidance',
 ]);
 
+export const TopicIdSchema = z
+  .string()
+  .trim()
+  .min(1, 'Topic identifier must be a non-empty string')
+  .max(64, 'Topic identifier must be at most 64 characters')
+  .regex(
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+    'Topic identifier must be a lowercase kebab-case internal identifier',
+  );
+
 export const ExecutionModeSchema = z.enum(['mock', 'live']);
+
+export const ProviderAvailabilitySummarySchema = z.object({
+  id: StableIdSchema,
+  displayName: z.string().trim().min(1),
+  mode: ExecutionModeSchema,
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  requiresCredentials: z.boolean(),
+  model: z.string().trim().min(1).nullable(),
+  supportedTasks: z.array(AIProviderTaskSchema).optional(),
+});
+
+export const ProvidersListResponseSchema = z.object({
+  status: z.string().trim().min(1),
+  educationalUseOnly: z.literal(true),
+  clinicallyValidated: z.literal(false),
+  liveAiEnabled: z.boolean(),
+  defaultProvider: StableIdSchema,
+  providers: z.array(ProviderAvailabilitySummarySchema).min(1),
+});
 
 export const TokenUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative().optional(),
@@ -73,7 +103,7 @@ export const AIProviderRequestSchema = z.object({
   task: AIProviderTaskSchema,
   prompt: z.string().trim().min(1),
   contextText: z.string().trim().optional(),
-  topicIds: z.array(StableIdSchema).default([]),
+  topicIds: z.array(TopicIdSchema).max(20).default([]),
   maxTokens: z.number().int().positive().max(8192).optional(),
   providerId: StableIdSchema.optional(),
   temperature: z.number().min(0).max(2).optional(),
@@ -127,7 +157,10 @@ export const AIProviderResponseSchema = z
 export type StructuredErrorCategory = z.infer<typeof StructuredErrorCategorySchema>;
 export type StructuredError = z.infer<typeof StructuredErrorSchema>;
 export type AIProviderTask = z.infer<typeof AIProviderTaskSchema>;
+export type TopicId = z.infer<typeof TopicIdSchema>;
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
+export type ProviderAvailabilitySummary = z.infer<typeof ProviderAvailabilitySummarySchema>;
+export type ProvidersListResponse = z.infer<typeof ProvidersListResponseSchema>;
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 export type ValidationStatus = z.infer<typeof ValidationStatusSchema>;
 export type ContentProvenance = z.infer<typeof ContentProvenanceSchema>;

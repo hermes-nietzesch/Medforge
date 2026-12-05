@@ -129,14 +129,15 @@ function collectSourceFiles(dir: string): string[] {
 }
 
 /**
- * Extracts static imports, side-effect imports, re-exports, dynamic import(), and require() specifiers.
+ * Extracts static imports, side-effect imports, re-exports, dynamic import(),
+ * template-literal import(), require(), and createRequire() specifiers.
  */
 function extractModuleSpecifiers(sourceCode: string): string[] {
   const specifiers: string[] = [];
   const patterns = [
-    /(?:import|export)\s+(?:type\s+)?(?:[^'"`]+?\s+from\s+)?['"]([^'"]+)['"]/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"`]([^'"`$]+)['"`]\s*\)/g,
+    /\b(?:require|createRequire)\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   ];
   for (const pattern of patterns) {
     let match: RegExpExecArray | null;
@@ -185,8 +186,10 @@ describe('Monorepo package boundary enforcement across all 6 workspaces', () => 
             expect(spec === forbidden || spec.startsWith(`${forbidden}/`)).toBe(false);
           }
 
-          if (spec.startsWith('.')) {
-            const resolved = path.resolve(path.dirname(filePath), spec).replace(/\\/g, '/');
+          if (spec.startsWith('.') || spec.startsWith('@/')) {
+            const resolved = spec.startsWith('@/')
+              ? path.resolve(repoRoot, rule.dir, 'src', spec.slice(2)).replace(/\\/g, '/')
+              : path.resolve(path.dirname(filePath), spec).replace(/\\/g, '/');
             for (const segment of rule.forbiddenRelativeSegments) {
               expect(resolved.includes(`/${segment}/`) || resolved.endsWith(`/${segment}`)).toBe(
                 false,

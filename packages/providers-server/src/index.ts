@@ -15,7 +15,7 @@ export {
   buildEducationalUserPrompt,
   parseStructuredEducationalOutput,
 } from './prompts.js';
-export {normalizeProviderSdkError} from './errorMapping.js';
+export {normalizeProviderSdkError, parseRetryAfterSeconds} from './errorMapping.js';
 export {AnthropicProvider, type AnthropicClientLike, type AnthropicProviderOptions} from './adapters/anthropic.js';
 export {GeminiProvider, type GeminiClientLike, type GeminiProviderOptions} from './adapters/gemini.js';
 export {OpenAIProvider, type OpenAIClientLike, type OpenAIProviderOptions} from './adapters/openai.js';
@@ -25,4 +25,9 @@ export {
   type InjectedServerClients,
   type ProviderAvailabilityInfo,
 } from './factory.js';
-export {AIOrchestrator, createAIOrchestrator, type AIOrchestratorOptions} from './orchestrator.js';
+export {
+  AIOrchestrator,
+  createAIOrchestrator,
+  type AIOrchestratorExecuteOptions,
+  type AIOrchestratorOptions,
+} from './orchestrator.js';

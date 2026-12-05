@@ -288,6 +288,21 @@ describe('@medforge/core', () => {
       expect(flagged.guaranteesAnonymization).toBe(false);
     });
 
+    it('flags kebab-case and dashed identifier tokens embedded in transmitted fields', () => {
+      const mrnToken = detectPotentialPatientIdentifiers('Topic IDs: mrn-998877');
+      expect(mrnToken.hasPotentialIdentifiers).toBe(true);
+      expect(mrnToken.matchedCategories).toContain('mrn');
+      expect(mrnToken.guaranteesAnonymization).toBe(false);
+
+      const dobToken = detectPotentialPatientIdentifiers('Topic IDs: dob-1985-05-12');
+      expect(dobToken.hasPotentialIdentifiers).toBe(true);
+      expect(dobToken.matchedCategories).toContain('dob');
+
+      const ssnToken = detectPotentialPatientIdentifiers('Topic IDs: 123-45-6789');
+      expect(ssnToken.hasPotentialIdentifiers).toBe(true);
+      expect(ssnToken.matchedCategories).toContain('ssn');
+    });
+
     it('allows clean de-identified educational questions', () => {
       const clean = detectPotentialPatientIdentifiers(
         'Review management differences between acute cholecystitis and biliary colic in surgical rounds.',

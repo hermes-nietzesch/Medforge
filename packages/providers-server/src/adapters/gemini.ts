@@ -51,6 +51,30 @@ export interface GeminiClientLike {
   };
 }
 
+function createGeminiClientAdapter(sdk: GoogleGenAI): GeminiClientLike {
+  return {
+    models: {
+      async generateContent(params) {
+        const res = await sdk.models.generateContent({
+          model: params.model,
+          contents: params.contents,
+          config: params.config,
+        });
+        return {
+          text: res.text,
+          usageMetadata: res.usageMetadata
+            ? {
+                promptTokenCount: res.usageMetadata.promptTokenCount,
+                candidatesTokenCount: res.usageMetadata.candidatesTokenCount,
+                totalTokenCount: res.usageMetadata.totalTokenCount,
+              }
+            : undefined,
+        };
+      },
+    },
+  };
+}
+
 export interface GeminiProviderOptions {
   apiKey?: string;
   model?: string;
@@ -110,7 +134,15 @@ export class GeminiProvider implements AIProvider {
           retryable: false,
         });
       }
-      this.client = new GoogleGenAI({vertexai: false, apiKey}) as unknown as GeminiClientLike;
+      // Disable `@google/genai` default 5-attempt SDK retry policy so AIOrchestrator
+      // retains single ownership of total deadlines and retry limits.
+      this.client = createGeminiClientAdapter(
+        new GoogleGenAI({
+          vertexai: false,
+          apiKey,
+          httpOptions: {retryOptions: {attempts: 1}},
+        }),
+      );
     } else {
       this.client = options.client;
     }
@@ -146,9 +178,9 @@ export class GeminiProvider implements AIProvider {
         config: {
           systemInstruction: buildEducationalSystemInstruction(req.task),
           maxOutputTokens: req.maxTokens ?? this.defaultMaxTokens,
-          temperature: req.temperature,
+          ...(req.temperature !== undefined ? {temperature: req.temperature} : {}),
           responseMimeType: 'application/json',
-          abortSignal: options?.signal,
+          ...(options?.signal ? {abortSignal: options.signal} : {}),
         },
       });
     } catch (err) {

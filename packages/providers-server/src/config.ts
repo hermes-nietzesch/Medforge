@@ -41,7 +41,7 @@ const RawProviderEnvSchema = z.object({
   AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(15000),
   AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(64).max(4096).default(1024),
   AI_MAX_INPUT_BYTES: z.coerce.number().int().min(512).max(65536).default(16384),
-  AI_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(2),
+  AI_MAX_RETRIES: z.coerce.number().int().min(0).max(3).default(0),
 });
 
 export interface LiveProviderSettings {

@@ -12,35 +12,62 @@ interface SdkLikeError {
   headers?: {get?: (name: string) => string | null} | Record<string, string | undefined>;
 }
 
-function parseRetryAfterSeconds(headers: SdkLikeError['headers']): number | undefined {
+function readRetryAfterHeader(headers: SdkLikeError['headers']): string | undefined {
   if (!headers) return undefined;
-  let raw: string | null | undefined;
   if (typeof (headers as {get?: unknown}).get === 'function') {
-    raw = (headers as {get: (name: string) => string | null}).get('retry-after');
-  } else {
-    const rec = headers as Record<string, string | undefined>;
-    raw = rec['retry-after'] ?? rec['Retry-After'];
+    const val = (headers as {get: (name: string) => string | null}).get('retry-after');
+    return val ?? undefined;
   }
+  const rec = headers as Record<string, string | undefined>;
+  for (const [key, value] of Object.entries(rec)) {
+    if (key.toLowerCase() === 'retry-after' && typeof value === 'string') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses HTTP Retry-After headers supporting both non-negative delta-seconds
+ * and RFC 7231 HTTP-date timestamps.
+ */
+export function parseRetryAfterSeconds(
+  headers: SdkLikeError['headers'],
+  nowMs: number = Date.now(),
+): number | undefined {
+  const raw = readRetryAfterHeader(headers)?.trim();
   if (!raw) return undefined;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+
+  const parsedDateMs = Date.parse(raw);
+  if (Number.isFinite(parsedDateMs)) {
+    return Math.max(0, Math.ceil((parsedDateMs - nowMs) / 1000));
+  }
+
+  return undefined;
 }
 
 /**
  * Normalizes raw provider SDK errors into safe, non-sensitive ProviderError instances.
  * Raw SDK messages, response headers, and API credentials are never forwarded.
+ * Ambiguous timeout errors mark `retryable: false` so upstream calls that may already
+ * have incurred billing are never automatically retried.
  */
 export function normalizeProviderSdkError(
   providerId: string,
   err: unknown,
-  options: {timedOut?: boolean} = {},
+  options: {timedOut?: boolean; nowMs?: number} = {},
 ): ProviderError {
   if (options.timedOut) {
     return new ProviderError({
       code: 'PROVIDER_TIMEOUT',
-      message: `Provider "${providerId}" request timed out before completion.`,
+      message: `Provider "${providerId}" request timed out before completion; upstream processing may still have occurred.`,
       category: 'timeout',
-      retryable: true,
+      retryable: false,
       details: {providerId},
     });
   }
@@ -62,6 +89,7 @@ export function normalizeProviderSdkError(
   }
 
   const status = typeof sdkErr.status === 'number' ? sdkErr.status : undefined;
+  const nowMs = options.nowMs ?? Date.now();
 
   if (status === 401 || status === 403) {
     return new ProviderError({
@@ -79,7 +107,7 @@ export function normalizeProviderSdkError(
       message: `Provider "${providerId}" rate limit reached.`,
       category: 'rate_limit',
       retryable: true,
-      retryAfterSeconds: parseRetryAfterSeconds(sdkErr.headers),
+      retryAfterSeconds: parseRetryAfterSeconds(sdkErr.headers, nowMs),
       details: {providerId, status},
     });
   }
@@ -87,9 +115,9 @@ export function normalizeProviderSdkError(
   if (status === 408 || status === 504) {
     return new ProviderError({
       code: 'PROVIDER_TIMEOUT',
-      message: `Provider "${providerId}" request timed out.`,
+      message: `Provider "${providerId}" request timed out; upstream processing may still have occurred.`,
       category: 'timeout',
-      retryable: true,
+      retryable: false,
       details: {providerId, status},
     });
   }
@@ -100,7 +128,7 @@ export function normalizeProviderSdkError(
       message: `Provider "${providerId}" is temporarily unavailable.`,
       category: 'unavailable',
       retryable: true,
-      retryAfterSeconds: parseRetryAfterSeconds(sdkErr.headers),
+      retryAfterSeconds: parseRetryAfterSeconds(sdkErr.headers, nowMs),
       details: {providerId, status},
     });
   }

@@ -13,12 +13,14 @@ import {
   LearnerResponseSchema,
   LearningMaterialSchema,
   LearningObjectiveSchema,
+  ProvidersListResponseSchema,
   SourceReferenceSchema,
   SpecialtyProgressSchema,
   StructuredErrorSchema,
   StudyPlanSchema,
   StudySessionSchema,
   StudyTopicSchema,
+  TopicIdSchema,
 } from './index.js';
 
 const syntheticMetadata = {
@@ -245,6 +247,56 @@ describe('@medforge/schemas', () => {
         },
       }).success,
     ).toBe(false);
+  });
+
+  it('enforces strict lowercase kebab-case TopicIdSchema limits and validates ProvidersListResponseSchema', () => {
+    expect(TopicIdSchema.safeParse('topic-surgery-calot').success).toBe(true);
+    expect(TopicIdSchema.safeParse('gi-cholecystitis').success).toBe(true);
+
+    expect(TopicIdSchema.safeParse('Free text with spaces').success).toBe(false);
+    expect(TopicIdSchema.safeParse('Topic-Uppercase').success).toBe(false);
+    expect(TopicIdSchema.safeParse('patient:john-doe').success).toBe(false);
+    expect(TopicIdSchema.safeParse('a@b.com').success).toBe(false);
+    expect(TopicIdSchema.safeParse('a'.repeat(65)).success).toBe(false);
+
+    expect(
+      AIProviderRequestSchema.safeParse({
+        requestId: 'req-too-many-topics',
+        task: 'mentor-guidance',
+        prompt: 'Explain shock.',
+        topicIds: Array.from({length: 21}, (_, idx) => `topic-${idx}`),
+      }).success,
+    ).toBe(false);
+
+    const validProviders = ProvidersListResponseSchema.safeParse({
+      status: 'prototype',
+      educationalUseOnly: true,
+      clinicallyValidated: false,
+      liveAiEnabled: false,
+      defaultProvider: 'mock',
+      providers: [
+        {
+          id: 'mock',
+          displayName: 'MedForge Deterministic Mock Provider',
+          mode: 'mock',
+          configured: true,
+          enabled: true,
+          requiresCredentials: false,
+          model: 'medforge-mock-v1',
+        },
+      ],
+    });
+    expect(validProviders.success).toBe(true);
+
+    const invalidProviders = ProvidersListResponseSchema.safeParse({
+      status: 'prototype',
+      educationalUseOnly: true,
+      clinicallyValidated: true,
+      liveAiEnabled: false,
+      defaultProvider: 'mock',
+      providers: [],
+    });
+    expect(invalidProviders.success).toBe(false);
   });
 
   it('rejects clinicallyValidated=true and invalid educational metadata', () => {

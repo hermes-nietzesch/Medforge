@@ -50,6 +50,36 @@ export interface OpenAIClientLike {
   };
 }
 
+function createOpenAIClientAdapter(sdk: OpenAI): OpenAIClientLike {
+  return {
+    responses: {
+      async create(params, options) {
+        const res = await sdk.responses.create(
+          {
+            model: params.model,
+            instructions: params.instructions,
+            input: params.input,
+            max_output_tokens: params.max_output_tokens,
+            ...(params.temperature !== undefined ? {temperature: params.temperature} : {}),
+            stream: false,
+          },
+          options,
+        );
+        return {
+          output_text: res.output_text,
+          usage: res.usage
+            ? {
+                input_tokens: res.usage.input_tokens,
+                output_tokens: res.usage.output_tokens,
+                total_tokens: res.usage.total_tokens,
+              }
+            : undefined,
+        };
+      },
+    },
+  };
+}
+
 export interface OpenAIProviderOptions {
   apiKey?: string;
   model?: string;
@@ -109,7 +139,8 @@ export class OpenAIProvider implements AIProvider {
           retryable: false,
         });
       }
-      this.client = new OpenAI({apiKey, maxRetries: 0}) as unknown as OpenAIClientLike;
+      // Disable implicit SDK retries so AIOrchestrator owns total deadline and retry safety.
+      this.client = createOpenAIClientAdapter(new OpenAI({apiKey, maxRetries: 0}));
     } else {
       this.client = options.client;
     }
@@ -145,7 +176,7 @@ export class OpenAIProvider implements AIProvider {
           instructions: buildEducationalSystemInstruction(req.task),
           input: buildEducationalUserPrompt(req),
           max_output_tokens: req.maxTokens ?? this.defaultMaxTokens,
-          temperature: req.temperature,
+          ...(req.temperature !== undefined ? {temperature: req.temperature} : {}),
         },
         options?.signal ? {signal: options.signal} : undefined,
       );

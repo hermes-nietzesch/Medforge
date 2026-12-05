@@ -46,6 +46,35 @@ export interface AnthropicClientLike {
   };
 }
 
+function createAnthropicClientAdapter(sdk: Anthropic): AnthropicClientLike {
+  return {
+    messages: {
+      async create(params, options) {
+        const res = await sdk.messages.create(
+          {
+            model: params.model,
+            max_tokens: params.max_tokens,
+            system: params.system,
+            ...(params.temperature !== undefined ? {temperature: params.temperature} : {}),
+            messages: params.messages,
+            stream: false,
+          },
+          options,
+        );
+        return {
+          content: res.content.map((block) =>
+            block.type === 'text' ? {type: block.type, text: block.text} : {type: block.type},
+          ),
+          usage: {
+            input_tokens: res.usage.input_tokens,
+            output_tokens: res.usage.output_tokens,
+          },
+        };
+      },
+    },
+  };
+}
+
 export interface AnthropicProviderOptions {
   apiKey?: string;
   model?: string;
@@ -105,7 +134,8 @@ export class AnthropicProvider implements AIProvider {
           retryable: false,
         });
       }
-      this.client = new Anthropic({apiKey, maxRetries: 0}) as unknown as AnthropicClientLike;
+      // Disable implicit SDK retries so AIOrchestrator owns total deadline and retry safety.
+      this.client = createAnthropicClientAdapter(new Anthropic({apiKey, maxRetries: 0}));
     } else {
       this.client = options.client;
     }
@@ -131,6 +161,16 @@ export class AnthropicProvider implements AIProvider {
     }
 
     const req = AIProviderRequestSchema.parse(request);
+    if (req.temperature !== undefined && (req.temperature < 0 || req.temperature > 1)) {
+      throw new ProviderError({
+        code: 'INVALID_PROVIDER_PARAMETER',
+        message: 'Anthropic temperature must be between 0 and 1.',
+        category: 'validation',
+        retryable: false,
+        details: {providerId: this.identity.id, parameter: 'temperature'},
+      });
+    }
+
     const startedAt = Date.now();
 
     let rawResponse: Awaited<ReturnType<AnthropicClientLike['messages']['create']>>;
@@ -140,7 +180,7 @@ export class AnthropicProvider implements AIProvider {
           model: this.model,
           max_tokens: req.maxTokens ?? this.defaultMaxTokens,
           system: buildEducationalSystemInstruction(req.task),
-          temperature: req.temperature,
+          ...(req.temperature !== undefined ? {temperature: req.temperature} : {}),
           messages: [{role: 'user', content: buildEducationalUserPrompt(req)}],
         },
         options?.signal ? {signal: options.signal} : undefined,

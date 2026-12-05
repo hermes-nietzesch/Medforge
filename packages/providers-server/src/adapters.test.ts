@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import {ProviderError} from '@medforge/providers';
 import {describe, expect, it, vi} from 'vitest';
 import {
@@ -10,6 +12,7 @@ import {
   GeminiProvider,
   loadProviderConfig,
   OpenAIProvider,
+  parseRetryAfterSeconds,
 } from './index.js';
 
 const validJsonOutput = JSON.stringify({
@@ -255,5 +258,66 @@ describe('@medforge/providers-server adapters', () => {
         ANTHROPIC_MODEL: 'invalid model with spaces',
       }),
     ).toThrowError(/INVALID_MODEL_CONFIGURATION|invalid/i);
+  });
+
+  it('disables implicit SDK retries across all three adapters and enforces optional parameter compatibility', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      // Constructing providers with placeholder credentials performs zero network requests
+      const realAnthropic = new AnthropicProvider({
+        apiKey: 'placeholder-only-no-network',
+        model: 'claude-sonnet-4-5',
+      });
+      const realGemini = new GeminiProvider({
+        apiKey: 'placeholder-only-no-network',
+        model: 'gemini-2.5-flash',
+      });
+      const realOpenAI = new OpenAIProvider({
+        apiKey: 'placeholder-only-no-network',
+        model: 'gpt-4.1-mini',
+      });
+      expect(realAnthropic.identity.id).toBe('anthropic');
+      expect(realGemini.identity.id).toBe('gemini');
+      expect(realOpenAI.identity.id).toBe('openai');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // Verify all 3 adapters explicitly disable SDK-level retries in source
+    const adaptersDir = path.resolve(import.meta.dirname, 'adapters');
+    expect(fs.readFileSync(path.join(adaptersDir, 'anthropic.ts'), 'utf8')).toMatch(
+      /maxRetries:\s*0/,
+    );
+    expect(fs.readFileSync(path.join(adaptersDir, 'openai.ts'), 'utf8')).toMatch(/maxRetries:\s*0/);
+    expect(fs.readFileSync(path.join(adaptersDir, 'gemini.ts'), 'utf8')).toMatch(
+      /retryOptions:\s*\{\s*attempts:\s*1\s*\}/,
+    );
+
+    // Anthropic temperature bounds [0, 1] and omission when undefined
+    const createMock = vi.fn().mockResolvedValue({
+      content: [{type: 'text', text: validJsonOutput}],
+    });
+    const anthropicProvider = new AnthropicProvider({
+      model: 'claude-sonnet-4-5',
+      client: {messages: {create: createMock}},
+    });
+    await expect(
+      anthropicProvider.execute({
+        ...sampleRequest,
+        temperature: 1.5,
+      }),
+    ).rejects.toMatchObject({
+      structured: {code: 'INVALID_PROVIDER_PARAMETER', category: 'validation'},
+    });
+    await anthropicProvider.execute(sampleRequest);
+    expect('temperature' in createMock.mock.calls[0][0]).toBe(false);
+
+    // Retry-After HTTP-date parsing (HTTP-dates have 1-second resolution)
+    const now = Date.UTC(2026, 11, 5, 22, 0, 0);
+    const httpDate = new Date(now + 5000).toUTCString();
+    expect(parseRetryAfterSeconds({'Retry-After': httpDate}, now)).toBe(5);
+    expect(parseRetryAfterSeconds({'retry-after': '2.5'}, now)).toBe(2.5);
+    expect(parseRetryAfterSeconds({'retry-after': 'invalid'}, now)).toBeUndefined();
   });
 });
