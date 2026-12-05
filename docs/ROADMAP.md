@@ -1,39 +1,41 @@
 # MedForge AI — Project Roadmap
 
-This roadmap distinguishes **completed foundation work** from **planned future sprints**. Items listed under Sprint 0.2 and beyond are design targets and are not yet implemented.
+This roadmap distinguishes **completed foundation work** from **planned future sprints**. Items under Sprint 1 and beyond are not yet implemented.
 
 ---
 
-## Sprint 0.1 — Open-Source Foundation (Current — `v0.1.0`)
+## Sprint 0.1 — Open-Source Foundation (`0.1.0`, Merged to `main`)
 
-**Status:** Complete on branch `feat/open-source-foundation` (awaiting maintainer review)
+**Status:** Complete and merged (`07e5211`).
 
-- Clean package manifest (`medforge@0.1.0`), supported Node.js engine (`>=20.0.0`), pruned unused dependencies, and committed `package-lock.json`.
-- Removed client-side `GEMINI_API_KEY` bundle injection from `vite.config.ts` and hardened `.env.example` and `.gitignore`.
-- Added accurate open-source documentation (`README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LICENSING_PROPOSAL.md`).
-- Added global prototype/non-clinical disclaimer and explicitly labeled demonstration data across all 5 screens (`Dashboard`, `Plan`, `Lab`, `Mentor`, `Progress`), removing misleading model-processing claims.
-- Added Vitest smoke/security tests and GitHub Actions CI workflow.
+- Established clean package manifest (`medforge`), reproducible lockfile, Vitest test setup, GitHub Actions CI, `gitleaks` audit, and Apache License 2.0 (`LICENSE` + SPDX headers).
+- Removed client-side `GEMINI_API_KEY` injection from Vite and labeled all prototype demonstration data honestly across all 5 screens.
 
 ---
 
-## Sprint 0.2 — Frontend Modularization & Local State (Planned)
+## Sprint 0.2 — Modular Architecture Foundation (`0.2.0-dev`, Current on `feat/modular-architecture`)
 
-- Split monolithic `src/App.tsx` into modular screen components, shared UI primitives, and typed mock/seed data modules.
-- Add interactive client-side state for timetable editing, study task completion, and sample MCQ review (persisted locally via browser storage or structured JSON export).
-- Expand component-level unit and accessibility tests.
-- Apply repository-wide `LICENSE` after maintainer confirmation of `docs/LICENSING_PROPOSAL.md`.
+**Status:** Complete on branch `feat/modular-architecture` (awaiting independent technical review).
 
----
-
-## Sprint 0.3 — Provider-Independent Backend & Adapter Specification (Planned)
-
-- Define a provider-agnostic TypeScript `AIProvider` contract (chat completion, structured extraction, citation metadata, error normalization).
-- Build a minimal server-side proxy/API gateway so all provider credentials remain strictly server-side.
-- Implement initial pluggable adapters (e.g., Anthropic, Google Gemini, OpenAI, and OpenAI-compatible local/open-weight endpoints).
+- Upgraded Node.js LTS baseline to `>=22.12.0` and upgraded `vitest` (`^5.1.2`) and `vite` (`^8.4.1`), resolving Sprint 0.1 dev-dependency vulnerabilities.
+- Converted repository into an npm workspaces monorepo (`apps/web`, `apps/api`, `packages/schemas`, `packages/core`, `packages/providers`, `examples/`).
+- Built `@medforge/schemas` (13 Zod contracts), `@medforge/core` (5 deterministic domain utilities), and `@medforge/providers` (`AIProvider` abstraction + `MockAIProvider`).
+- Built `@medforge/api` minimal Hono server (`GET /health`, `GET /api/v1/capabilities`) with restricted CORS and Zod env validation.
+- Modularized `@medforge/web` into components, feature screens, typed fixtures, hooks, and local SVG avatar.
+- Added executable developer examples and updated CI and documentation (`PACKAGE_BOUNDARIES.md`, `DATA_CONTRACTS.md`, `DEVELOPER_QUICKSTART.md`, ADR `0001`).
 
 ---
 
-## Sprint 0.4 — Core Educational Workflows & Evaluation (Planned)
+## Sprint 1 — Server-Side Provider Adapters & Controlled Workflows (Planned)
 
-- Connect AI Lab note structuring, Mentor Socratic questioning, and active recall generation to the server-side adapter layer with explicit model provenance labels.
-- Add structured educator review guidelines and automated evaluation checks for educational accuracy, disclaimer preservation, and prompt-injection resilience.
+- Implement server-only AI provider adapters inside `@medforge/providers` (or adapter sub-modules) behind `@medforge/api`.
+- Add request rate limiting, input sanitization, and structured response validation for study planning, note summarization, and Socratic mentor guidance.
+- Keep all credentials strictly server-side with automated bundle leakage and boundary gates.
+
+---
+
+## Sprint 2 — Interactive Learning State & Persistence (Planned)
+
+- Add local/server persistence for study plans, learner responses, and progress records.
+- Enable interactive MCQ/OSCE practice flows in `@medforge/web` backed by `@medforge/core` scoring and progress aggregation.
+- Add educator review tooling and automated evaluation benchmarks.
