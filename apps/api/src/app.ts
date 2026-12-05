@@ -3,15 +3,72 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {createMockProvider} from '@medforge/providers';
-import {DEFAULT_EDUCATIONAL_DISCLAIMER, StructuredErrorSchema} from '@medforge/schemas';
+import {ProviderError} from '@medforge/providers';
+import {
+  createAIOrchestrator,
+  createServerProviderRegistry,
+  describeProviderAvailability,
+  InjectedServerClients,
+} from '@medforge/providers-server';
+import {
+  AIProviderRequestSchema,
+  DEFAULT_EDUCATIONAL_DISCLAIMER,
+  StructuredErrorSchema,
+} from '@medforge/schemas';
 import {Hono} from 'hono';
 import {cors} from 'hono/cors';
 import {loadServerConfig, ServerConfig} from './config.js';
+import {
+  ConcurrencyLimiter,
+  deriveRateLimitBucketKey,
+  InMemoryRateLimiter,
+  verifyBearerToken,
+} from './guards.js';
 
-export function createApp(config: ServerConfig = loadServerConfig()): Hono {
+export interface CreateAppOptions {
+  injectedClients?: InjectedServerClients;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+function mapProviderErrorStatus(error: ProviderError): 400 | 401 | 403 | 408 | 429 | 500 | 502 | 503 | 504 {
+  switch (error.structured.category) {
+    case 'validation':
+      return 400;
+    case 'configuration':
+      return 403;
+    case 'rate_limit':
+      return 429;
+    case 'timeout':
+      return 504;
+    case 'unavailable':
+      return 503;
+    case 'cancelled':
+      return 408;
+    case 'authentication':
+    case 'provider':
+      return 502;
+    case 'internal':
+    default:
+      return 500;
+  }
+}
+
+export function createApp(
+  config: ServerConfig = loadServerConfig(),
+  options: CreateAppOptions = {},
+): Hono {
   const app = new Hono();
-  const mockProvider = createMockProvider();
+  const registry = createServerProviderRegistry(config.providerConfig, options.injectedClients);
+  const orchestrator = createAIOrchestrator({
+    registry,
+    config: config.providerConfig,
+    sleep: options.sleep,
+  });
+  const rateLimiter = new InMemoryRateLimiter(
+    config.rateLimitMaxRequests,
+    config.rateLimitWindowMs,
+  );
+  const liveConcurrencyLimiter = new ConcurrencyLimiter(config.maxConcurrentLiveRequests);
 
   app.use(
     '*',
@@ -20,8 +77,8 @@ export function createApp(config: ServerConfig = loadServerConfig()): Hono {
         if (!origin) return null;
         return config.corsAllowedOrigins.includes(origin) ? origin : null;
       },
-      allowMethods: ['GET', 'OPTIONS'],
-      allowHeaders: ['Content-Type'],
+      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization'],
       maxAge: 600,
     }),
   );
@@ -30,37 +87,232 @@ export function createApp(config: ServerConfig = loadServerConfig()): Hono {
     return c.json({
       status: 'ok',
       service: '@medforge/api',
-      version: '0.2.0-dev',
-      mode: 'prototype',
+      version: '0.3.0-dev',
+      mode: config.providerConfig.enableLiveAi ? 'prototype-live-capable' : 'prototype',
       timestamp: new Date().toISOString(),
     });
   });
 
   app.get('/api/v1/capabilities', (c) => {
+    const availability = describeProviderAvailability(config.providerConfig);
+    const liveConfiguredCount = availability.filter((p) => p.mode === 'live' && p.enabled).length;
+
     return c.json({
       service: '@medforge/api',
-      version: '0.2.0-dev',
+      version: '0.3.0-dev',
       status: 'prototype',
       educationalUseOnly: true,
       clinicallyValidated: false,
       disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
-      liveAiEnabled: false,
+      liveAiEnabled: config.providerConfig.enableLiveAi,
+      liveAuthRequired: true,
+      allowedTasks: config.allowedTasks,
+      endpoints: [
+        'GET /health',
+        'GET /api/v1/capabilities',
+        'GET /api/v1/providers',
+        'POST /api/v1/ai/execute',
+      ],
+      limits: {
+        maxRequestBodyBytes: config.maxRequestBodyBytes,
+        maxInputBytes: config.providerConfig.maxInputBytes,
+        maxOutputTokens: config.providerConfig.maxOutputTokens,
+        requestTimeoutMs: config.providerConfig.requestTimeoutMs,
+        maxRetries: config.providerConfig.maxRetries,
+        rateLimitMaxRequests: config.rateLimitMaxRequests,
+        rateLimitWindowMs: config.rateLimitWindowMs,
+        maxConcurrentLiveRequests: config.maxConcurrentLiveRequests,
+      },
       frameworkComponents: [
         {name: '@medforge/web', role: 'frontend-reference-app', status: 'prototype'},
-        {name: '@medforge/api', role: 'http-service', status: 'minimal-foundation'},
+        {name: '@medforge/api', role: 'http-service', status: 'sprint-1-orchestration'},
         {name: '@medforge/schemas', role: 'runtime-contracts', status: 'implemented'},
         {name: '@medforge/core', role: 'deterministic-utilities', status: 'implemented'},
-        {name: '@medforge/providers', role: 'provider-abstraction', status: 'mock-only'},
+        {name: '@medforge/providers', role: 'provider-abstraction', status: 'implemented'},
+        {
+          name: '@medforge/providers-server',
+          role: 'server-only-provider-adapters',
+          status: config.providerConfig.enableLiveAi ? 'live-enabled' : 'mock-default',
+        },
       ],
       providers: {
-        liveProvidersConfigured: 0,
+        defaultProvider: config.providerConfig.defaultProvider,
+        liveProvidersConfigured: liveConfiguredCount,
         mockProvider: {
           available: true,
-          identity: mockProvider.identity,
-          capabilities: mockProvider.capabilities,
+          identity: registry.resolve('mock').identity,
+          capabilities: registry.resolve('mock').capabilities,
         },
       },
     });
+  });
+
+  app.get('/api/v1/providers', (c) => {
+    return c.json({
+      status: 'prototype',
+      educationalUseOnly: true,
+      clinicallyValidated: false,
+      liveAiEnabled: config.providerConfig.enableLiveAi,
+      defaultProvider: config.providerConfig.defaultProvider,
+      providers: describeProviderAvailability(config.providerConfig),
+    });
+  });
+
+  app.post('/api/v1/ai/execute', async (c) => {
+    const contentLengthHeader = c.req.header('content-length');
+    if (contentLengthHeader) {
+      const declaredLength = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLength) && declaredLength > config.maxRequestBodyBytes) {
+        const error = StructuredErrorSchema.parse({
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Request body exceeds maximum allowed ${config.maxRequestBodyBytes} bytes.`,
+          category: 'validation',
+          retryable: false,
+        });
+        return c.json({error}, 413);
+      }
+    }
+
+    const rawBody = await c.req.text();
+    if (Buffer.byteLength(rawBody, 'utf8') > config.maxRequestBodyBytes) {
+      const error = StructuredErrorSchema.parse({
+        code: 'PAYLOAD_TOO_LARGE',
+        message: `Request body exceeds maximum allowed ${config.maxRequestBodyBytes} bytes.`,
+        category: 'validation',
+        retryable: false,
+      });
+      return c.json({error}, 413);
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBody);
+    } catch {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_JSON',
+        message: 'Request body must be valid JSON.',
+        category: 'validation',
+        retryable: false,
+      });
+      return c.json({error}, 400);
+    }
+
+    const parsedRequest = AIProviderRequestSchema.safeParse(parsedJson);
+    if (!parsedRequest.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_AI_REQUEST',
+        message: 'Request payload failed AIProviderRequest validation.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedRequest.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const request = parsedRequest.data;
+    if (!config.allowedTasks.includes(request.task)) {
+      const error = StructuredErrorSchema.parse({
+        code: 'TASK_NOT_ALLOWED',
+        message: `Task "${request.task}" is not enabled on this server.`,
+        category: 'validation',
+        retryable: false,
+      });
+      return c.json({error}, 403);
+    }
+
+    const targetProviderId = request.providerId ?? config.providerConfig.defaultProvider;
+    const isKnownProvider = ['mock', 'anthropic', 'gemini', 'openai'].includes(targetProviderId);
+    if (!isKnownProvider && !registry.has(targetProviderId)) {
+      const error = StructuredErrorSchema.parse({
+        code: 'PROVIDER_NOT_FOUND',
+        message: `Provider "${targetProviderId}" is not recognized.`,
+        category: 'validation',
+        retryable: false,
+      });
+      return c.json({error}, 400);
+    }
+
+    const isLiveExecution = targetProviderId !== 'mock';
+    if (isLiveExecution) {
+      if (!config.providerConfig.enableLiveAi) {
+        const error = StructuredErrorSchema.parse({
+          code: 'LIVE_AI_DISABLED',
+          message: 'Live AI execution is disabled on this server (ENABLE_LIVE_AI=false).',
+          category: 'configuration',
+          retryable: false,
+        });
+        return c.json({error}, 403);
+      }
+
+      if (!config.authToken) {
+        const error = StructuredErrorSchema.parse({
+          code: 'LIVE_AUTH_NOT_CONFIGURED',
+          message:
+            'Live AI execution is blocked because AI_API_AUTH_TOKEN is not configured on the server.',
+          category: 'configuration',
+          retryable: false,
+        });
+        return c.json({error}, 403);
+      }
+
+      if (!verifyBearerToken(c.req.header('authorization'), config.authToken)) {
+        const error = StructuredErrorSchema.parse({
+          code: 'UNAUTHORIZED',
+          message: 'Valid Bearer authentication is required for live AI execution.',
+          category: 'authentication',
+          retryable: false,
+        });
+        return c.json({error}, 401);
+      }
+    }
+
+    const bucketKey = deriveRateLimitBucketKey(c.req.header('authorization'));
+    const rateResult = rateLimiter.consume(bucketKey);
+    if (!rateResult.allowed) {
+      c.header('Retry-After', String(rateResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Prototype rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: rateResult.retryAfterSeconds,
+      });
+      return c.json({error}, 429);
+    }
+
+    if (isLiveExecution && !liveConcurrencyLimiter.tryAcquire()) {
+      const error = StructuredErrorSchema.parse({
+        code: 'CONCURRENCY_LIMIT_EXCEEDED',
+        message: 'Maximum concurrent live AI requests reached.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: 1,
+      });
+      return c.json({error}, 429);
+    }
+
+    try {
+      const response = await orchestrator.execute(request, {signal: c.req.raw.signal});
+      return c.json(response, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        if (err.structured.retryAfterSeconds !== undefined) {
+          c.header('Retry-After', String(Math.ceil(err.structured.retryAfterSeconds)));
+        }
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      const error = StructuredErrorSchema.parse({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An unexpected error occurred during AI execution.',
+        category: 'internal',
+        retryable: false,
+      });
+      return c.json({error}, 500);
+    } finally {
+      if (isLiveExecution) {
+        liveConcurrencyLimiter.release();
+      }
+    }
   });
 
   app.notFound((c) => {
