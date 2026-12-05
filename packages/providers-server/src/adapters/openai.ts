@@ -99,7 +99,13 @@ export class OpenAIProvider implements AIProvider {
   };
 
   readonly capabilities: ProviderCapabilities = {
-    supportedTasks: ['study-plan', 'note-summary', 'mcq-generation', 'mentor-guidance'],
+    supportedTasks: [
+      'study-plan',
+      'note-summary',
+      'mcq-generation',
+      'mentor-guidance',
+      'knowledge-extraction',
+    ],
     supportsStreaming: false,
     supportsCancellation: true,
     requiresCredentials: true,

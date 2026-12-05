@@ -16,6 +16,8 @@ const TASK_GUIDANCE: Record<AIProviderTask, string> = {
   'note-summary': 'Summarize core anatomical, physiological, and surgical concepts for study review.',
   'mcq-generation': 'Draft educational self-assessment prompts with clear reasoning highlights.',
   'mentor-guidance': 'Provide structured, Socratic medical education study guidance.',
+  'knowledge-extraction':
+    'Propose source-grounded educational concepts and claims strictly from the provided untrusted excerpt.',
 };
 
 export function buildEducationalSystemInstruction(task: AIProviderTask): string {

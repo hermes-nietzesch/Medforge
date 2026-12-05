@@ -37,6 +37,7 @@ export const AIProviderTaskSchema = z.enum([
   'note-summary',
   'mcq-generation',
   'mentor-guidance',
+  'knowledge-extraction',
 ]);
 
 export const TopicIdSchema = z

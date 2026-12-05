@@ -84,6 +84,19 @@ const TASK_CONTENT: Record<
       'Simulated offline demonstration output only; not a substitute for faculty supervision or clinical guidelines.',
     ],
   }),
+  'knowledge-extraction': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample structured knowledge enrichment outline generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Extracted concepts must remain anchored to verbatim source document chunks.',
+      'Exact excerpt matching checks text existence only and never confirms medical accuracy.',
+    ],
+    studyQuestions: [
+      'Which source document span supports each proposed investigation or management principle?',
+    ],
+    cautions: [
+      'Simulated offline demonstration output only; verify all claims against source excerpts and accredited guidelines.',
+    ],
+  }),
 };
 
 /**
@@ -105,7 +118,13 @@ export class MockAIProvider implements AIProvider {
     };
     this.modelId = options.modelId ?? 'medforge-mock-v1';
     this.capabilities = {
-      supportedTasks: ['study-plan', 'note-summary', 'mcq-generation', 'mentor-guidance'],
+      supportedTasks: [
+        'study-plan',
+        'note-summary',
+        'mcq-generation',
+        'mentor-guidance',
+        'knowledge-extraction',
+      ],
       supportsStreaming: false,
       supportsCancellation: true,
       requiresCredentials: false,
