@@ -4,12 +4,15 @@
  */
 
 import {createHash} from 'node:crypto';
+import {Worker} from 'node:worker_threads';
 import {detectPotentialPatientIdentifiers} from '@medforge/core';
 import {
   ChunkingOptions,
   chunkSourceDocument,
   ingestTextDocument,
   normalizeEducationalText,
+  sha256Hex,
+  TextNormalizationOptions,
 } from '@medforge/knowledge';
 import {
   DEFAULT_EDUCATIONAL_DISCLAIMER,
@@ -24,16 +27,57 @@ import {assertKnowledgeServerRuntime} from './runtimeGuard.js';
 export interface DocumentIngestionLimits {
   maxFileBytes: number;
   maxPages: number;
+  maxRawExtractedChars: number;
   maxExtractedChars: number;
   extractionTimeoutMs: number;
+  maxConcurrentExtractions: number;
+  workerMaxOldGenerationMb: number;
+  workerMaxYoungGenerationMb: number;
 }
 
 export const DEFAULT_INGESTION_LIMITS: DocumentIngestionLimits = {
   maxFileBytes: 2 * 1024 * 1024,
   maxPages: 30,
+  maxRawExtractedChars: 500_000,
   maxExtractedChars: 250_000,
   extractionTimeoutMs: 10_000,
+  maxConcurrentExtractions: 2,
+  workerMaxOldGenerationMb: 128,
+  workerMaxYoungGenerationMb: 32,
 };
+
+/**
+ * Atomic concurrency guard bounding active text/PDF extractions simultaneously.
+ */
+export class ExtractionConcurrencyLimiter {
+  private active = 0;
+
+  constructor(private readonly maxConcurrent: number) {}
+
+  tryAcquire(overrideLimit?: number): boolean {
+    const cap =
+      overrideLimit !== undefined
+        ? Math.min(this.maxConcurrent, Math.max(1, overrideLimit))
+        : this.maxConcurrent;
+    if (this.active >= cap) {
+      return false;
+    }
+    this.active += 1;
+    return true;
+  }
+
+  release(): void {
+    this.active = Math.max(0, this.active - 1);
+  }
+
+  get activeCount(): number {
+    return this.active;
+  }
+}
+
+const DEFAULT_EXTRACTION_LIMITER = new ExtractionConcurrencyLimiter(
+  DEFAULT_INGESTION_LIMITS.maxConcurrentExtractions,
+);
 
 export interface BufferIngestionInput {
   buffer: Uint8Array;
@@ -44,15 +88,28 @@ export interface BufferIngestionInput {
   license?: string;
   attribution?: string;
   limits?: Partial<DocumentIngestionLimits>;
+  normalizationOptions?: TextNormalizationOptions;
   chunkOptions?: ChunkingOptions;
   signal?: AbortSignal;
   ingestedAt?: string;
+  concurrencyLimiter?: ExtractionConcurrencyLimiter;
+  /**
+   * Optional worker entrypoint override for automated isolation/termination testing.
+   */
+  workerScriptUrl?: URL;
 }
 
-interface PdfTextContentItem {
-  str?: string;
-  hasEOL?: boolean;
+interface ExtractedPdfPageTemp {
+  pageNumber: number;
+  rawText: string;
+  normalizedText: string;
+  mappingLimitations: string[];
 }
+
+type WorkerMessage =
+  | {type: 'page'; pageNumber: number; rawText: string}
+  | {type: 'done'; pageCount: number}
+  | {type: 'error'; code: string; message: string};
 
 function hasPrefix(bytes: Uint8Array, signature: readonly number[]): boolean {
   if (bytes.length < signature.length) return false;
@@ -73,7 +130,6 @@ function detectDisallowedBinarySignature(bytes: Uint8Array): string | null {
 }
 
 function hasPdfMagicHeader(bytes: Uint8Array): boolean {
-  // PDF spec allows header within first 1024 bytes, typically at byte 0 (`%PDF-`)
   const probeLimit = Math.min(bytes.length, 64);
   const head = Buffer.from(bytes.subarray(0, probeLimit)).toString('latin1');
   return head.includes('%PDF-');
@@ -91,81 +147,172 @@ function makeRejectedResult(code: string, message: string, warnings: string[] = 
   });
 }
 
-function extractPageStrings(items: readonly unknown[]): string {
-  const parts: string[] = [];
-  for (const rawItem of items) {
-    const item = rawItem as PdfTextContentItem;
-    if (typeof item?.str !== 'string') continue;
-    parts.push(item.str);
-    parts.push(item.hasEOL ? '\n' : ' ');
-  }
-  return parts.join('');
+function countUnicodeAlnum(text: string): number {
+  const matches = text.match(/[\p{L}\p{N}]/gu);
+  return matches ? matches.length : 0;
 }
 
-async function runWithTimeoutAndAbort<T>(
-  operation: () => Promise<T>,
-  timeoutMs: number,
-  signal: AbortSignal | undefined,
-  onTimeoutOrAbort: () => void,
-): Promise<T> {
-  if (signal?.aborted) {
-    onTimeoutOrAbort();
-    const err = new Error('Document extraction was aborted by caller.');
-    err.name = 'AbortError';
-    throw err;
+class WorkerRejectionError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'WorkerRejectionError';
+  }
+}
+
+async function runPdfExtractionWorker(params: {
+  workerUrl: URL;
+  buffer: Uint8Array;
+  limits: DocumentIngestionLimits;
+  normalizationOptions?: TextNormalizationOptions;
+  signal?: AbortSignal;
+}): Promise<ExtractedPdfPageTemp[]> {
+  if (params.signal?.aborted) {
+    throw new WorkerRejectionError('EXTRACTION_CANCELLED', 'Document extraction was cancelled.');
   }
 
-  return new Promise<T>((resolve, reject) => {
+  const transferredCopy = new Uint8Array(params.buffer);
+  const worker = new Worker(params.workerUrl, {
+    workerData: {
+      data: transferredCopy,
+      maxPages: params.limits.maxPages,
+      maxRawExtractedChars: params.limits.maxRawExtractedChars,
+    },
+    transferList: [transferredCopy.buffer],
+    resourceLimits: {
+      maxOldGenerationSizeMb: params.limits.workerMaxOldGenerationMb,
+      maxYoungGenerationSizeMb: params.limits.workerMaxYoungGenerationMb,
+    },
+  });
+
+  const extractedPages: ExtractedPdfPageTemp[] = [];
+  let cumulativeRawChars = 0;
+  let cumulativeNormalizedChars = 0;
+
+  return new Promise<ExtractedPdfPageTemp[]>((resolve, reject) => {
     let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanupListeners = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      params.signal?.removeEventListener('abort', onAbort);
+      worker.removeAllListeners();
+    };
+
+    const terminateAndReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      void worker.terminate().finally(() => reject(err));
+    };
+
+    const terminateAndResolve = (pages: ExtractedPdfPageTemp[]) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      void worker.terminate().finally(() => resolve(pages));
     };
 
     const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      onTimeoutOrAbort();
-      const err = new Error('Document extraction was aborted by caller.');
-      err.name = 'AbortError';
-      reject(err);
+      terminateAndReject(
+        new WorkerRejectionError('EXTRACTION_CANCELLED', 'Document extraction was cancelled.'),
+      );
     };
 
-    const timer = setTimeout(() => {
+    params.signal?.addEventListener('abort', onAbort, {once: true});
+
+    timer = setTimeout(() => {
+      terminateAndReject(
+        new WorkerRejectionError(
+          'EXTRACTION_TIMEOUT',
+          `PDF extraction exceeded timeout limit of ${params.limits.extractionTimeoutMs}ms and worker was terminated.`,
+        ),
+      );
+    }, params.limits.extractionTimeoutMs);
+
+    worker.on('message', (msg: WorkerMessage) => {
       if (settled) return;
-      settled = true;
-      cleanup();
-      onTimeoutOrAbort();
-      const err = new Error(`Document extraction exceeded ${timeoutMs}ms resource timeout.`);
-      err.name = 'ExtractionTimeoutError';
-      reject(err);
-    }, timeoutMs);
 
-    signal?.addEventListener('abort', onAbort, {once: true});
+      if (msg.type === 'page') {
+        cumulativeRawChars += msg.rawText.length;
+        if (cumulativeRawChars > params.limits.maxRawExtractedChars) {
+          terminateAndReject(
+            new WorkerRejectionError(
+              'EXTRACTION_CHAR_LIMIT_EXCEEDED',
+              `Raw extracted PDF text exceeds limit of ${params.limits.maxRawExtractedChars} characters.`,
+            ),
+          );
+          return;
+        }
 
-    operation().then(
-      (res) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(res);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      },
-    );
+        const normalizedPage = normalizeEducationalText(msg.rawText, params.normalizationOptions);
+        cumulativeNormalizedChars += normalizedPage.normalizedText.length;
+        if (cumulativeNormalizedChars > params.limits.maxExtractedChars) {
+          terminateAndReject(
+            new WorkerRejectionError(
+              'EXTRACTION_CHAR_LIMIT_EXCEEDED',
+              `Normalized PDF text exceeds limit of ${params.limits.maxExtractedChars} characters.`,
+            ),
+          );
+          return;
+        }
+
+        extractedPages.push({
+          pageNumber: msg.pageNumber,
+          rawText: msg.rawText,
+          normalizedText: normalizedPage.normalizedText,
+          mappingLimitations: normalizedPage.mappingLimitations,
+        });
+        return;
+      }
+
+      if (msg.type === 'error') {
+        terminateAndReject(new WorkerRejectionError(msg.code, msg.message));
+        return;
+      }
+
+      if (msg.type === 'done') {
+        if (extractedPages.length === 0) {
+          terminateAndReject(new WorkerRejectionError('CORRUPT_PDF', 'PDF contains zero pages.'));
+          return;
+        }
+        terminateAndResolve(extractedPages);
+      }
+    });
+
+    worker.on('error', () => {
+      terminateAndReject(
+        new WorkerRejectionError(
+          'CORRUPT_PDF',
+          'PDF worker terminated due to parsing or memory limit error.',
+        ),
+      );
+    });
+
+    worker.on('exit', (code) => {
+      if (!settled) {
+        terminateAndReject(
+          new WorkerRejectionError(
+            'CORRUPT_PDF',
+            `PDF extraction worker exited unexpectedly with status ${code}.`,
+          ),
+        );
+      }
+    });
   });
 }
 
 /**
  * Safely ingests Plain Text, Markdown, or text-based PDF buffers purely in memory
- * on the server side (`@medforge/knowledge-server`). Never trusts filenames or MIME
- * types alone, writes zero temporary files, executes no macros/eval, fetches no
- * external URLs, and returns OCR_REQUIRED for image-only PDFs.
+ * on the server side (`@medforge/knowledge-server`). PDF parsing runs inside an isolated
+ * `node:worker_threads` worker with heap `resourceLimits`, hard `worker.terminate()` on
+ * timeout/cancellation, bounded concurrent extraction across formats, and verified
+ * `pdfjs-dist@6.5.438` flags only (no external network fetching, no temporary files).
  */
 export async function ingestDocumentBuffer(
   input: BufferIngestionInput,
@@ -177,175 +324,142 @@ export async function ingestDocumentBuffer(
     ...input.limits,
   };
 
-  if (input.buffer.byteLength === 0) {
-    return makeRejectedResult('EMPTY_DOCUMENT', 'Uploaded document buffer is empty.');
-  }
-
-  if (input.buffer.byteLength > limits.maxFileBytes) {
+  const limiter = input.concurrencyLimiter ?? DEFAULT_EXTRACTION_LIMITER;
+  if (!limiter.tryAcquire(limits.maxConcurrentExtractions)) {
     return makeRejectedResult(
-      'FILE_TOO_LARGE',
-      `Document size (${input.buffer.byteLength} bytes) exceeds limit of ${limits.maxFileBytes} bytes.`,
+      'EXTRACTION_CONCURRENCY_LIMIT_EXCEEDED',
+      'Maximum concurrent document extractions reached. Retry shortly.',
     );
   }
-
-  const disallowedSig = detectDisallowedBinarySignature(input.buffer);
-  if (disallowedSig) {
-    return makeRejectedResult(
-      'UNSUPPORTED_FILE_SIGNATURE',
-      `Rejected unsupported binary file content detected as ${disallowedSig}.`,
-    );
-  }
-
-  const lowerName = (input.fileName ?? '').trim().toLowerCase();
-  const lowerMime = (input.declaredMimeType ?? '').split(';')[0].trim().toLowerCase();
-  const expectsPdf = lowerName.endsWith('.pdf') || lowerMime === 'application/pdf';
-  const hasPdfHeader = hasPdfMagicHeader(input.buffer);
-
-  if (expectsPdf && !hasPdfHeader) {
-    return makeRejectedResult(
-      'INVALID_PDF_SIGNATURE',
-      'File declared as PDF does not begin with a valid %PDF- signature.',
-    );
-  }
-
-  if (!hasPdfHeader) {
-    const allowedTextExt =
-      !lowerName ||
-      lowerName.endsWith('.md') ||
-      lowerName.endsWith('.markdown') ||
-      lowerName.endsWith('.txt');
-    const allowedTextMime =
-      !lowerMime ||
-      lowerMime === 'text/plain' ||
-      lowerMime === 'text/markdown' ||
-      lowerMime === 'text/x-markdown';
-
-    if (!allowedTextExt || !allowedTextMime) {
-      return makeRejectedResult(
-        'UNSUPPORTED_FILE_TYPE',
-        'Only plain text (.txt), Markdown (.md), and text-based PDF (.pdf) documents are supported.',
-      );
-    }
-
-    let decodedText: string;
-    try {
-      decodedText = new TextDecoder('utf-8', {fatal: true}).decode(input.buffer);
-    } catch {
-      return makeRejectedResult(
-        'INVALID_ENCODING',
-        'Text/Markdown document must be valid UTF-8.',
-      );
-    }
-
-    const sourceType =
-      lowerName.endsWith('.txt') || lowerMime === 'text/plain' ? 'plain-text' : 'markdown';
-
-    return ingestTextDocument({
-      rawText: decodedText,
-      sourceType,
-      title: input.title,
-      fileName: input.fileName,
-      specialty: input.specialty,
-      license: input.license,
-      attribution: input.attribution,
-      maxBytes: limits.maxFileBytes,
-      chunkOptions: input.chunkOptions,
-      ingestedAt: input.ingestedAt,
-    });
-  }
-
-  // Server-only text-based PDF parsing via pdfjs-dist legacy build with eval/stream/fetch disabled
-  const contentHash = createHash('sha256').update(input.buffer).digest('hex');
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-
-  let activeDoc: Awaited<ReturnType<typeof pdfjs.getDocument>['promise']> | undefined;
-  let cancelled = false;
-
-  const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(input.buffer),
-    disableAutoFetch: true,
-    disableRange: true,
-    disableStream: true,
-    useSystemFonts: false,
-    verbosity: 0,
-  });
 
   try {
-    const rawPages = await runWithTimeoutAndAbort(
-      async () => {
-        activeDoc = await loadingTask.promise;
-        if (activeDoc.numPages < 1) {
-          throw Object.assign(new Error('PDF contains zero pages.'), {code: 'CORRUPT_PDF'});
-        }
-        if (activeDoc.numPages > limits.maxPages) {
-          throw Object.assign(
-            new Error(
-              `PDF page count (${activeDoc.numPages}) exceeds maximum limit of ${limits.maxPages} pages.`,
-            ),
-            {code: 'PDF_PAGE_LIMIT_EXCEEDED'},
-          );
-        }
+    if (input.signal?.aborted) {
+      return makeRejectedResult('EXTRACTION_CANCELLED', 'Document extraction was cancelled.');
+    }
 
-        const extracted: Array<{pageNumber: number; rawText: string; normalizedText: string}> = [];
-        let cumulativeChars = 0;
+    if (input.buffer.byteLength === 0) {
+      return makeRejectedResult('EMPTY_DOCUMENT', 'Uploaded document buffer is empty.');
+    }
 
-        for (let pageNum = 1; pageNum <= activeDoc.numPages; pageNum += 1) {
-          if (cancelled || input.signal?.aborted) {
-            const abortErr = new Error('Extraction cancelled.');
-            abortErr.name = 'AbortError';
-            throw abortErr;
-          }
+    if (input.buffer.byteLength > limits.maxFileBytes) {
+      return makeRejectedResult(
+        'FILE_TOO_LARGE',
+        `Document size (${input.buffer.byteLength} bytes) exceeds limit of ${limits.maxFileBytes} bytes.`,
+      );
+    }
 
-          const page = await activeDoc.getPage(pageNum);
-          try {
-            const textContent = await page.getTextContent();
-            const rawPageText = extractPageStrings(textContent.items);
-            const normalizedPage = normalizeEducationalText(rawPageText);
-            cumulativeChars += normalizedPage.normalizedText.length;
+    const disallowedSig = detectDisallowedBinarySignature(input.buffer);
+    if (disallowedSig) {
+      return makeRejectedResult(
+        'UNSUPPORTED_FILE_SIGNATURE',
+        `Rejected unsupported binary file content detected as ${disallowedSig}.`,
+      );
+    }
 
-            if (cumulativeChars > limits.maxExtractedChars) {
-              throw Object.assign(
-                new Error(
-                  `Extracted PDF text exceeds limit of ${limits.maxExtractedChars} characters.`,
-                ),
-                {code: 'EXTRACTION_CHAR_LIMIT_EXCEEDED'},
-              );
-            }
+    const lowerName = (input.fileName ?? '').trim().toLowerCase();
+    const lowerMime = (input.declaredMimeType ?? '').split(';')[0].trim().toLowerCase();
+    const expectsPdf = lowerName.endsWith('.pdf') || lowerMime === 'application/pdf';
+    const hasPdfHeader = hasPdfMagicHeader(input.buffer);
 
-            extracted.push({
-              pageNumber: pageNum,
-              rawText: rawPageText,
-              normalizedText: normalizedPage.normalizedText,
-            });
-          } finally {
-            page.cleanup();
-          }
-        }
+    if (expectsPdf && !hasPdfHeader) {
+      return makeRejectedResult(
+        'INVALID_PDF_SIGNATURE',
+        'File declared as PDF does not begin with a valid %PDF- signature.',
+      );
+    }
 
-        return extracted;
-      },
-      limits.extractionTimeoutMs,
-      input.signal,
-      () => {
-        cancelled = true;
-        void loadingTask.destroy().catch(() => undefined);
-      },
-    );
+    if (!hasPdfHeader) {
+      const allowedTextExt =
+        !lowerName ||
+        lowerName.endsWith('.md') ||
+        lowerName.endsWith('.markdown') ||
+        lowerName.endsWith('.txt');
+      const allowedTextMime =
+        !lowerMime ||
+        lowerMime === 'text/plain' ||
+        lowerMime === 'text/markdown' ||
+        lowerMime === 'text/x-markdown';
 
-    const totalAlnum = rawPages
-      .map((p) => p.normalizedText.replace(/[^a-zA-Z0-9]/g, ''))
-      .join('').length;
+      if (!allowedTextExt || !allowedTextMime) {
+        return makeRejectedResult(
+          'UNSUPPORTED_FILE_TYPE',
+          'Only plain text (.txt), Markdown (.md), and text-based PDF (.pdf) documents are supported.',
+        );
+      }
 
-    if (totalAlnum < 20) {
+      let decodedText: string;
+      try {
+        decodedText = new TextDecoder('utf-8', {fatal: true}).decode(input.buffer);
+      } catch {
+        return makeRejectedResult(
+          'INVALID_ENCODING',
+          'Text/Markdown document must be valid UTF-8.',
+        );
+      }
+
+      const sourceType =
+        lowerName.endsWith('.txt') || lowerMime === 'text/plain' ? 'plain-text' : 'markdown';
+
+      return ingestTextDocument({
+        rawText: decodedText,
+        sourceType,
+        title: input.title,
+        fileName: input.fileName,
+        specialty: input.specialty,
+        license: input.license,
+        attribution: input.attribution,
+        maxBytes: limits.maxFileBytes,
+        maxRawExtractedChars: limits.maxRawExtractedChars,
+        maxExtractedChars: limits.maxExtractedChars,
+        normalizationOptions: input.normalizationOptions,
+        chunkOptions: input.chunkOptions,
+        ingestedAt: input.ingestedAt,
+      });
+    }
+
+    const contentHash = createHash('sha256').update(input.buffer).digest('hex');
+    const workerUrl = input.workerScriptUrl ?? new URL('./pdfWorker.mjs', import.meta.url);
+
+    let rawPages: ExtractedPdfPageTemp[];
+    try {
+      rawPages = await runPdfExtractionWorker({
+        workerUrl,
+        buffer: input.buffer,
+        limits,
+        normalizationOptions: input.normalizationOptions,
+        signal: input.signal,
+      });
+    } catch (err) {
+      if (err instanceof WorkerRejectionError) {
+        return makeRejectedResult(err.code, err.message);
+      }
+      return makeRejectedResult(
+        'CORRUPT_PDF',
+        'PDF structure could not be parsed safely; file may be malformed or corrupted.',
+      );
+    }
+
+    // Unicode-aware text detection across scripts without misclassifying short or non-Latin PDFs
+    let totalUnicodeAlnum = 0;
+    const emptyPageNumbers: number[] = [];
+    for (const p of rawPages) {
+      const pageCount = countUnicodeAlnum(p.normalizedText);
+      totalUnicodeAlnum += pageCount;
+      if (pageCount === 0) {
+        emptyPageNumbers.push(p.pageNumber);
+      }
+    }
+
+    if (totalUnicodeAlnum === 0) {
       return IngestionResultSchema.parse({
         status: 'ocr_required',
         code: 'OCR_REQUIRED',
         message:
-          'PDF appears image-only or scanned with insufficient extractable text. OCR is outside Sprint 2 scope.',
+          'PDF yielded zero extractable Unicode letters or digits and may be image-only/scanned. OCR is outside Sprint 2 scope.',
         chunks: [],
         deduplicated: false,
         warnings: [
-          'Detected fewer than 20 alphanumeric characters across extracted PDF pages; upload a text-based PDF, Markdown, or plain text file instead.',
+          'Zero Unicode letters or digits were extracted across all PDF pages. Note: scanned-document detection is heuristic only.',
         ],
         privacyFlags: [],
       });
@@ -392,6 +506,7 @@ export async function ingestDocumentBuffer(
     }
 
     const normalizedText = nonEmptyNormalizedSegments.join('\n\n');
+    const extractedTextHash = sha256Hex(normalizedText);
     const rawText = rawPageTexts.join('\n\n');
     const phiCheck = detectPotentialPatientIdentifiers(normalizedText);
     const privacyFlags = phiCheck.hasPotentialIdentifiers
@@ -399,8 +514,17 @@ export async function ingestDocumentBuffer(
       : [];
 
     const warnings: string[] = [
-      'PDF text extraction order reflects PDF content streams and may differ from visual multi-column layout; offsets reference utf16-document-normalized.',
+      'PDF text extraction order reflects PDF content streams and may differ from visual multi-column layout; offsets reference utf16-document-normalized rather than raw binary coordinates.',
     ];
+    if (emptyPageNumbers.length > 0) {
+      warnings.push(
+        `Mixed or sparse PDF extraction: page(s) ${emptyPageNumbers.join(', ')} yielded no extractable Unicode text (blank or scanned/image pages). Heuristic scanned-document detection is inconclusive and OCR is not implemented.`,
+      );
+    } else if (totalUnicodeAlnum < 20) {
+      warnings.push(
+        `Low extracted text volume (${totalUnicodeAlnum} Unicode alphanumeric characters); accepted as short text PDF. Heuristic scanned-document detection cannot confirm completeness without OCR.`,
+      );
+    }
     if (privacyFlags.length > 0) {
       warnings.push(
         `Heuristic check flagged potential identifier patterns (${phiCheck.matchedCategories.join(', ')}). Heuristic checks never guarantee anonymization.`,
@@ -410,6 +534,7 @@ export async function ingestDocumentBuffer(
     const doc: SourceDocument = SourceDocumentSchema.parse({
       id: `doc-${contentHash.slice(0, 16)}`,
       contentHash,
+      extractedTextHash,
       metadata: {
         title: input.title?.trim() || input.fileName?.trim() || 'Uploaded PDF Document',
         sourceType: 'pdf',
@@ -447,45 +572,7 @@ export async function ingestDocumentBuffer(
       warnings,
       privacyFlags,
     });
-  } catch (err) {
-    const typedErr = (typeof err === 'object' && err !== null ? err : {}) as {
-      name?: string;
-      code?: string;
-      message?: string;
-    };
-
-    if (typedErr.name === 'AbortError') {
-      return makeRejectedResult('EXTRACTION_CANCELLED', 'Document extraction was cancelled.');
-    }
-    if (typedErr.name === 'ExtractionTimeoutError') {
-      return makeRejectedResult(
-        'EXTRACTION_TIMEOUT',
-        `PDF extraction exceeded timeout limit of ${limits.extractionTimeoutMs}ms.`,
-      );
-    }
-    if (
-      typedErr.code === 'PDF_PAGE_LIMIT_EXCEEDED' ||
-      typedErr.code === 'EXTRACTION_CHAR_LIMIT_EXCEEDED'
-    ) {
-      return makeRejectedResult(typedErr.code, typedErr.message ?? 'PDF resource limit exceeded.');
-    }
-    if (
-      typedErr.name === 'PasswordException' ||
-      (typeof typedErr.message === 'string' && /password|encrypt/i.test(typedErr.message))
-    ) {
-      return makeRejectedResult(
-        'PDF_ENCRYPTED',
-        'Encrypted or password-protected PDFs cannot be ingested safely.',
-      );
-    }
-    return makeRejectedResult(
-      'CORRUPT_PDF',
-      'PDF structure could not be parsed safely; file may be malformed or corrupted.',
-    );
   } finally {
-    if (activeDoc) {
-      await activeDoc.cleanup().catch(() => undefined);
-    }
-    await loadingTask.destroy().catch(() => undefined);
+    limiter.release();
   }
 }

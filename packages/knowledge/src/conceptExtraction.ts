@@ -12,6 +12,7 @@ import {
   SourceDocument,
 } from '@medforge/schemas';
 import {sha256Hex} from './hash.js';
+import {buildEvidencePageFields, resolveSpanPageRange} from './pageRange.js';
 
 const CATEGORY_KEYWORDS: Array<{category: KnowledgeCategory; keywords: string[]}> = [
   {category: 'anatomy', keywords: ['triangle', 'duct', 'artery', 'border', 'anatomy', 'nerve', 'vein']},
@@ -83,15 +84,26 @@ export function extractConceptsDeterministically(
       continue;
     }
 
-    const excerpt = chunk.text.slice(0, Math.min(chunk.text.length, 220)).trim();
-    const spanEnd = chunk.span.startOffset + excerpt.length;
+    const rawSlice = chunk.text.slice(0, Math.min(chunk.text.length, 220));
+    const trimmedStartDelta = rawSlice.length - rawSlice.trimStart().length;
+    const excerpt = rawSlice.trim();
+    if (!excerpt) {
+      continue;
+    }
+    const spanStart = chunk.span.startOffset + trimmedStartDelta;
+    const spanEnd = spanStart + excerpt.length;
+    const pageRange = resolveSpanPageRange(document.pages, spanStart, spanEnd) ?? {
+      pageStart: chunk.pageStart,
+      pageEnd: chunk.pageEnd,
+    };
+
     const ref: EvidenceReference = {
       documentId: document.id,
       documentHash: document.contentHash,
       chunkId: chunk.id,
-      pageNumber: chunk.pageStart,
+      ...buildEvidencePageFields(pageRange),
       span: {
-        startOffset: chunk.span.startOffset,
+        startOffset: spanStart,
         endOffset: spanEnd,
         coordinateSystem: 'utf16-document-normalized',
       },

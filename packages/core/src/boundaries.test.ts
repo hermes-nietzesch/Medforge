@@ -181,7 +181,9 @@ function collectSourceFiles(dir: string): string[] {
       if (entry.name === 'dist' || entry.name === 'node_modules') continue;
       results.push(...collectSourceFiles(fullPath));
     } else if (
-      (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) &&
+      (entry.name.endsWith('.ts') ||
+        entry.name.endsWith('.tsx') ||
+        entry.name.endsWith('.mjs')) &&
       !entry.name.endsWith('.test.ts') &&
       !entry.name.endsWith('.test.tsx')
     ) {

@@ -12,6 +12,7 @@ import {
   DEFAULT_EDUCATIONAL_DISCLAIMER,
   DocumentChunkSchema,
   DocumentMetadataSchema,
+  EvidenceCoverageSchema,
   EvidenceReferenceSchema,
   ExtractedPageSchema,
   IngestionResultSchema,
@@ -569,6 +570,7 @@ describe('@medforge/schemas', () => {
       const doc = SourceDocumentSchema.parse({
         id: 'doc-1',
         contentHash: sampleHash,
+        extractedTextHash: sampleChunkHash,
         metadata,
         rawText: page.rawText,
         normalizedText: page.normalizedText,
@@ -596,6 +598,8 @@ describe('@medforge/schemas', () => {
         documentHash: doc.contentHash,
         chunkId: chunk.id,
         pageNumber: 1,
+        pageStart: 1,
+        pageEnd: 1,
         span,
         excerpt: page.normalizedText,
       });
@@ -625,6 +629,17 @@ describe('@medforge/schemas', () => {
         disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
       });
 
+      const coverage = EvidenceCoverageSchema.parse({
+        totalClaims: 1,
+        verifiedExcerptClaims: 1,
+        unsupportedClaims: 0,
+        mismatchedClaims: 0,
+        missingSourceClaims: 0,
+        coveragePercent: 100,
+        allClaimsEvidenceVerified: true,
+        coverageStatus: 'complete',
+      });
+
       const ko = KnowledgeObjectSchema.parse({
         id: 'ko-1',
         title: 'Acute Cholecystitis Study Object',
@@ -641,7 +656,9 @@ describe('@medforge/schemas', () => {
           sourceExtracted: true,
           deterministicallyDerived: true,
           aiGenerated: false,
-          evidenceSupported: true,
+          allClaimsEvidenceVerified: true,
+          hasVerifiedExcerpts: true,
+          evidenceCoverage: coverage,
           medicallyReviewed: false,
           clinicallyValidated: false,
         },
@@ -699,6 +716,8 @@ describe('@medforge/schemas', () => {
         valid: true,
         schemaValid: true,
         evidenceVerified: true,
+        allClaimsEvidenceVerified: true,
+        evidenceCoverage: coverage,
         medicallyValidated: false,
         clinicallyValidated: false,
         note: 'Exact excerpt match does not establish medical correctness.',
@@ -737,10 +756,167 @@ describe('@medforge/schemas', () => {
           valid: true,
           schemaValid: true,
           evidenceVerified: true,
+          allClaimsEvidenceVerified: true,
+          evidenceCoverage: {
+            totalClaims: 1,
+            verifiedExcerptClaims: 1,
+            unsupportedClaims: 0,
+            mismatchedClaims: 0,
+            missingSourceClaims: 0,
+            coveragePercent: 100,
+            allClaimsEvidenceVerified: true,
+            coverageStatus: 'complete',
+          },
           medicallyValidated: true,
           clinicallyValidated: false,
           note: 'Invalid medical validation flag.',
           findings: [],
+        }).success,
+      ).toBe(false);
+    });
+
+    it('enforces multi-page EvidenceReference invariants, missing extractedTextHash, and honest KnowledgeObject provenance', () => {
+      // Multi-page range cannot carry a single pageNumber
+      expect(
+        EvidenceReferenceSchema.safeParse({
+          documentId: 'doc-1',
+          chunkId: 'chunk-1',
+          pageNumber: 1,
+          pageStart: 1,
+          pageEnd: 2,
+          span: {startOffset: 0, endOffset: 12, coordinateSystem: 'utf16-document-normalized'},
+          excerpt: 'Cross-page text',
+        }).success,
+      ).toBe(false);
+
+      // Multi-page range without single pageNumber is valid
+      expect(
+        EvidenceReferenceSchema.safeParse({
+          documentId: 'doc-1',
+          chunkId: 'chunk-1',
+          pageStart: 1,
+          pageEnd: 2,
+          span: {startOffset: 0, endOffset: 15, coordinateSystem: 'utf16-document-normalized'},
+          excerpt: 'Cross-page text',
+        }).success,
+      ).toBe(true);
+
+      // AI-generated KnowledgeObject cannot claim sourceExtracted=true
+      const evidenceRef = {
+        documentId: 'doc-1',
+        chunkId: 'chunk-1',
+        pageNumber: 1,
+        pageStart: 1,
+        pageEnd: 1,
+        span: {startOffset: 0, endOffset: 10, coordinateSystem: 'utf16-document-normalized' as const},
+        excerpt: 'Murphy sign',
+      };
+      expect(
+        KnowledgeObjectSchema.safeParse({
+          id: 'ko-ai-bad',
+          title: 'AI Summary',
+          category: 'clinical-presentation',
+          summary: 'Summary',
+          concepts: [],
+          claims: [
+            {
+              id: 'claim-1',
+              category: 'clinical-presentation',
+              claimText: 'Murphy sign.',
+              contentOrigin: 'ai-generated',
+              evidenceReferences: [evidenceRef],
+              evidenceVerificationStatus: 'verified-excerpt',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          ],
+          sourceDocumentIds: ['doc-1'],
+          contentOrigin: 'ai-generated',
+          validationStatus: 'schema-valid',
+          provenance: {
+            schemaValid: true,
+            sourceExtracted: true,
+            deterministicallyDerived: false,
+            aiGenerated: true,
+            allClaimsEvidenceVerified: true,
+            hasVerifiedExcerpts: true,
+            evidenceCoverage: {
+              totalClaims: 1,
+              verifiedExcerptClaims: 1,
+              unsupportedClaims: 0,
+              mismatchedClaims: 0,
+              missingSourceClaims: 0,
+              coveragePercent: 100,
+              allClaimsEvidenceVerified: true,
+              coverageStatus: 'complete',
+            },
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+          },
+          metadata: syntheticMetadata,
+        }).success,
+      ).toBe(false);
+
+      // Partial coverage cannot claim allClaimsEvidenceVerified=true
+      expect(
+        KnowledgeObjectSchema.safeParse({
+          id: 'ko-partial-bad',
+          title: 'Partial Summary',
+          category: 'clinical-presentation',
+          summary: 'Summary',
+          concepts: [],
+          claims: [
+            {
+              id: 'claim-1',
+              category: 'clinical-presentation',
+              claimText: 'Verified claim.',
+              contentOrigin: 'source-extracted',
+              evidenceReferences: [evidenceRef],
+              evidenceVerificationStatus: 'verified-excerpt',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+            {
+              id: 'claim-2',
+              category: 'clinical-presentation',
+              claimText: 'Unverified claim.',
+              contentOrigin: 'deterministic-derived',
+              evidenceReferences: [],
+              evidenceVerificationStatus: 'unverified',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          ],
+          sourceDocumentIds: ['doc-1'],
+          contentOrigin: 'deterministic-derived',
+          validationStatus: 'schema-valid',
+          provenance: {
+            schemaValid: true,
+            sourceExtracted: true,
+            deterministicallyDerived: true,
+            aiGenerated: false,
+            allClaimsEvidenceVerified: true,
+            hasVerifiedExcerpts: true,
+            evidenceCoverage: {
+              totalClaims: 2,
+              verifiedExcerptClaims: 1,
+              unsupportedClaims: 1,
+              mismatchedClaims: 0,
+              missingSourceClaims: 0,
+              coveragePercent: 50,
+              allClaimsEvidenceVerified: true,
+              coverageStatus: 'partial',
+            },
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+          },
+          metadata: syntheticMetadata,
         }).success,
       ).toBe(false);
     });

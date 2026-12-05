@@ -5,10 +5,18 @@
 
 import {
   DocumentChunk,
+  EvidenceCoverage,
+  EvidenceCoverageSchema,
   EvidenceReference,
+  EvidenceVerificationStatus,
+  KnowledgeClaim,
   KnowledgeValidationFinding,
   SourceDocument,
 } from '@medforge/schemas';
+import {validateSourceIntegrity} from './integrity.js';
+import {buildEvidencePageFields, resolveSpanPageRange} from './pageRange.js';
+
+export {buildEvidencePageFields, resolveSpanPageRange};
 
 export interface EvidenceVerificationReport {
   verified: boolean;
@@ -16,19 +24,92 @@ export interface EvidenceVerificationReport {
   findings: KnowledgeValidationFinding[];
 }
 
+export interface VerifyEvidenceOptions {
+  skipSourceIntegrityCheck?: boolean;
+}
+
 /**
- * Deterministically verifies whether an EvidenceReference points to a real document,
- * owning chunk, valid page number, valid character span, and verbatim source excerpt.
+ * Computes deterministic, non-inflated evidence coverage metrics over a claim list.
+ * Supports optional actual-verification status overrides from deterministic verification.
+ */
+export function computeEvidenceCoverage(
+  claims: readonly KnowledgeClaim[],
+  verifiedStatusOverrides?: ReadonlyMap<string, EvidenceVerificationStatus>,
+): EvidenceCoverage {
+  const totalClaims = claims.length;
+  let verifiedExcerptClaims = 0;
+  let unsupportedClaims = 0;
+  let mismatchedClaims = 0;
+  let missingSourceClaims = 0;
+
+  for (const claim of claims) {
+    const effectiveStatus =
+      verifiedStatusOverrides?.get(claim.id) ?? claim.evidenceVerificationStatus;
+    switch (effectiveStatus) {
+      case 'verified-excerpt':
+        if (claim.evidenceReferences.length > 0) {
+          verifiedExcerptClaims += 1;
+        } else {
+          unsupportedClaims += 1;
+        }
+        break;
+      case 'mismatched':
+        mismatchedClaims += 1;
+        break;
+      case 'missing-source':
+        missingSourceClaims += 1;
+        break;
+      case 'unverified':
+      default:
+        unsupportedClaims += 1;
+        break;
+    }
+  }
+
+  const coveragePercent =
+    totalClaims === 0 ? 0 : Number(((verifiedExcerptClaims / totalClaims) * 100).toFixed(2));
+  const allClaimsEvidenceVerified = totalClaims > 0 && verifiedExcerptClaims === totalClaims;
+  const coverageStatus =
+    allClaimsEvidenceVerified ? 'complete' : verifiedExcerptClaims > 0 ? 'partial' : 'none';
+
+  return EvidenceCoverageSchema.parse({
+    totalClaims,
+    verifiedExcerptClaims,
+    unsupportedClaims,
+    mismatchedClaims,
+    missingSourceClaims,
+    coveragePercent,
+    allClaimsEvidenceVerified,
+    coverageStatus,
+  });
+}
+
+/**
+ * Deterministically verifies whether an EvidenceReference points to a valid, internally
+ * consistent document, owning chunk, exact page or multi-page range resolved from document
+ * offsets, valid character span, and verbatim source excerpt.
  *
  * Important: Exact excerpt matching verifies the existence of supporting text ONLY —
- * it never establishes whether a claim is logically entailed or medically correct.
+ * it never establishes logical entailment, medical accuracy, or clinical validity.
  */
 export function verifyEvidenceReference(
   ref: EvidenceReference,
   documents: readonly SourceDocument[],
   chunks: readonly DocumentChunk[],
   claimId?: string,
+  options: VerifyEvidenceOptions = {},
 ): EvidenceVerificationReport {
+  if (!options.skipSourceIntegrityCheck) {
+    const integrity = validateSourceIntegrity(documents, chunks);
+    if (!integrity.valid) {
+      return {
+        verified: false,
+        status: 'mismatched',
+        findings: integrity.findings,
+      };
+    }
+  }
+
   const findings: KnowledgeValidationFinding[] = [];
   const doc = documents.find((d) => d.id === ref.documentId);
 
@@ -81,25 +162,6 @@ export function verifyEvidenceReference(
     return {verified: false, status: 'mismatched', findings};
   }
 
-  if (ref.pageNumber !== undefined) {
-    if (
-      ref.pageNumber < 1 ||
-      ref.pageNumber > doc.pages.length ||
-      ref.pageNumber < chunk.pageStart ||
-      ref.pageNumber > chunk.pageEnd
-    ) {
-      findings.push({
-        severity: 'error',
-        code: 'INVALID_PAGE_REFERENCE',
-        message: `Page ${ref.pageNumber} is outside chunk "${chunk.id}" page range (${chunk.pageStart}-${chunk.pageEnd}).`,
-        claimId,
-        documentId: doc.id,
-        chunkId: chunk.id,
-      });
-      return {verified: false, status: 'mismatched', findings};
-    }
-  }
-
   const targetText =
     ref.span.coordinateSystem === 'utf16-chunk-text' ? chunk.text : doc.normalizedText;
 
@@ -142,6 +204,69 @@ export function verifyEvidenceReference(
       chunkId: chunk.id,
     });
     return {verified: false, status: 'mismatched', findings};
+  }
+
+  // Convert chunk-local coordinates to document-normalized coordinates before resolving pages.
+  const docStartOffset =
+    ref.span.coordinateSystem === 'utf16-chunk-text'
+      ? chunk.span.startOffset + ref.span.startOffset
+      : ref.span.startOffset;
+  const docEndOffset =
+    ref.span.coordinateSystem === 'utf16-chunk-text'
+      ? chunk.span.startOffset + ref.span.endOffset
+      : ref.span.endOffset;
+
+  const actualPageRange = resolveSpanPageRange(doc.pages, docStartOffset, docEndOffset);
+  if (!actualPageRange) {
+    findings.push({
+      severity: 'error',
+      code: 'INVALID_PAGE_REFERENCE',
+      message: `Document span (${docStartOffset}..${docEndOffset}) does not map to any non-empty page in "${doc.id}".`,
+      claimId,
+      documentId: doc.id,
+      chunkId: chunk.id,
+    });
+    return {verified: false, status: 'mismatched', findings};
+  }
+
+  if (ref.pageNumber !== undefined) {
+    if (actualPageRange.pageStart !== actualPageRange.pageEnd) {
+      findings.push({
+        severity: 'error',
+        code: 'MULTI_PAGE_SINGLE_PAGE_MISMATCH',
+        message: `Evidence span crosses pages ${actualPageRange.pageStart}-${actualPageRange.pageEnd}; cannot assign single pageNumber=${ref.pageNumber}.`,
+        claimId,
+        documentId: doc.id,
+        chunkId: chunk.id,
+      });
+      return {verified: false, status: 'mismatched', findings};
+    }
+
+    if (ref.pageNumber !== actualPageRange.pageStart) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_PAGE_REFERENCE',
+        message: `Evidence claims pageNumber=${ref.pageNumber}, but span (${docStartOffset}..${docEndOffset}) lies on page ${actualPageRange.pageStart}.`,
+        claimId,
+        documentId: doc.id,
+        chunkId: chunk.id,
+      });
+      return {verified: false, status: 'mismatched', findings};
+    }
+  }
+
+  if (ref.pageStart !== undefined && ref.pageEnd !== undefined) {
+    if (ref.pageStart !== actualPageRange.pageStart || ref.pageEnd !== actualPageRange.pageEnd) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_PAGE_RANGE_REFERENCE',
+        message: `Evidence claims page range ${ref.pageStart}-${ref.pageEnd}, but span (${docStartOffset}..${docEndOffset}) covers pages ${actualPageRange.pageStart}-${actualPageRange.pageEnd}.`,
+        claimId,
+        documentId: doc.id,
+        chunkId: chunk.id,
+      });
+      return {verified: false, status: 'mismatched', findings};
+    }
   }
 
   return {verified: true, status: 'verified-excerpt', findings: []};

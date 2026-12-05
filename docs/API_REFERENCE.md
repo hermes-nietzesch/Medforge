@@ -62,15 +62,25 @@ All errors return `{ "error": StructuredError }` (`400`, `401`, `403`, `408`, `4
 
 ## 5. `POST /api/v1/knowledge/ingest`
 
-Statelessly ingests UTF-8 Plain Text, Markdown, or base64-encoded text PDFs purely in memory (never writes files to disk, never stores multi-tenant documents, enforces `AI_MAX_KNOWLEDGE_BODY_BYTES` via streaming `readBoundedJsonBody`, `Content-Type: application/json`, and rate limits).
+Statelessly ingests UTF-8 Plain Text, Markdown, or base64-encoded text PDFs purely in memory under `ExtractionConcurrencyLimiter` (never writes files to disk, enforces `AI_MAX_KNOWLEDGE_BODY_BYTES` via streaming `readBoundedJsonBody`, `Content-Type: application/json`, and rate limits). Outside local development (`NODE_ENV === 'production'`), all `/api/v1/knowledge/*` endpoints require configured `AI_API_AUTH_TOKEN` Bearer auth or fail closed with `403 KNOWLEDGE_ENDPOINT_RESTRICTED`.
 
+- **Optional field:** `repairPdfLineBreakHyphens` (`boolean`, defaults to `false` to preserve medical hyphens across line breaks).
 - **Success (`200 OK`):** `{ "ingestion": IngestionResult, "knowledgeObject": KnowledgeObject, "validation": KnowledgeValidationResult }`.
+- **Concurrency Saturated (`429 Too Many Requests`):** `EXTRACTION_CONCURRENCY_LIMIT_EXCEEDED` with `Retry-After: 1`.
 - **Rejected / OCR (`422 Unprocessable Entity`):** `{ "ingestion": IngestionResult }` with structured code (`OCR_REQUIRED`, `PDF_ENCRYPTED`, `CORRUPT_PDF`, `INVALID_PDF_SIGNATURE`, `UNSUPPORTED_FILE_SIGNATURE`, `PDF_PAGE_LIMIT_EXCEEDED`, `EXTRACTION_CHAR_LIMIT_EXCEEDED`, `EXTRACTION_TIMEOUT`, `FILE_TOO_LARGE`).
 
 ## 6. `POST /api/v1/knowledge/retrieve`
 
-Executes deterministic offline lexical BM25 retrieval (`retrieveChunks`) across supplied validated `documents` (`max 50`) and `chunks` (`max 500`), returning `RetrievalResult` (`200 OK`).
+Verifies internal source integrity upfront via `assertSourceIntegrity` (`400 SOURCE_INTEGRITY_ERROR` on tampered hashes, modified chunk text, or invalid page metadata), enforces server doc/chunk limits (`KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST`, `KNOWLEDGE_MAX_CHUNKS_PER_REQUEST`), and executes offline lexical BM25 retrieval (`retrieveChunks`), returning `RetrievalResult` (`200 OK`). Note: internal consistency verification checks that supplied objects match each other and does **not** authenticate third-party document origin.
 
 ## 7. `POST /api/v1/knowledge/validate`
 
-Deterministically validates a candidate `knowledgeObject` against supplied `documents` (`max 50`) and `chunks` (`max 500`), returning `KnowledgeValidationResult` (`200 OK`) with explicit findings for any fabricated document ID, chunk mismatch, or altered excerpt.
+Deterministically checks internal source integrity, validates candidate `knowledgeObject` schemas, concept/claim ID links, single/multi-page attribution, and verbatim excerpts, returning `KnowledgeValidationResult` (`200 OK`) with truthful `evidenceCoverage` and explicit error/warning findings.
+
+## 8. `POST /api/v1/knowledge/enrich`
+
+Dedicated knowledge enrichment endpoint routing through `enrichKnowledgeWithOrchestrator` (`AIOrchestrator` task `knowledge-extraction`):
+
+- **Mock Mode (`providerId: 'mock'`, used exclusively by `@medforge/web` AI Lab):** Generates simulated proposals locally and verifies every excerpt span without network calls or credentials.
+- **Live Mode (`providerId: 'anthropic' | 'gemini' | 'openai'`):** Requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, `liveConcurrencyLimiter`, and strict `AIKnowledgeEnrichmentProposal` output from the provider (`502 INVALID_KNOWLEDGE_PROPOSAL` on malformed live responses with zero fallback to simulated content).
+- **Integrity & Privacy:** Rejects inconsistent documents/chunks with `400 SOURCE_INTEGRITY_ERROR` and blocks potential PHI heuristics (`400 POTENTIAL_PHI_DETECTED`) prior to AI orchestration.

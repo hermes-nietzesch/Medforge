@@ -14,6 +14,7 @@ export {
   buildEducationalSystemInstruction,
   buildEducationalUserPrompt,
   parseStructuredEducationalOutput,
+  parseTaskStructuredOutput,
 } from './prompts.js';
 export {normalizeProviderSdkError, parseRetryAfterSeconds} from './errorMapping.js';
 export {AnthropicProvider, type AnthropicClientLike, type AnthropicProviderOptions} from './adapters/anthropic.js';

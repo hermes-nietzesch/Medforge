@@ -6,8 +6,9 @@
 import {useEffect, useRef, useState} from 'react';
 import {detectPotentialPatientIdentifiers} from '@medforge/core';
 import {
-  AIProviderResponse,
+  EvidenceReference,
   IngestionResult,
+  KnowledgeEnrichmentOutput,
   KnowledgeObject,
   KnowledgeValidationResult,
   RetrievalResult,
@@ -88,6 +89,17 @@ async function readFileAsBytes(file: File): Promise<Uint8Array> {
   });
 }
 
+function formatEvidencePageLabel(ref: EvidenceReference): string {
+  if (
+    ref.pageStart !== undefined &&
+    ref.pageEnd !== undefined &&
+    ref.pageEnd > ref.pageStart
+  ) {
+    return `Pages ${ref.pageStart}-${ref.pageEnd}`;
+  }
+  return `Page ${ref.pageNumber ?? ref.pageStart ?? 1}`;
+}
+
 export const LabScreen = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [titleInput, setTitleInput] = useState<string>('');
@@ -97,7 +109,7 @@ export const LabScreen = () => {
   const [validation, setValidation] = useState<KnowledgeValidationResult | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('Murphy sign ultrasound');
   const [retrievalResult, setRetrievalResult] = useState<RetrievalResult | null>(null);
-  const [mockEnrichment, setMockEnrichment] = useState<AIProviderResponse | null>(null);
+  const [mockEnrichment, setMockEnrichment] = useState<KnowledgeEnrichmentOutput | null>(null);
 
   const [isIngesting, setIsIngesting] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
@@ -331,16 +343,17 @@ export const LabScreen = () => {
 
     try {
       const res = await runMockKnowledgeEnrichment(
-        `lab-mock-${seq}-${Date.now()}`,
-        doc.metadata.title,
-        doc.normalizedText,
+        doc,
+        ingestion.chunks,
         controller.signal,
       );
       if (enrichSeqRef.current !== seq) return;
       setMockEnrichment(res);
     } catch (err) {
       if (enrichSeqRef.current !== seq) return;
-      if ((err as {name?: string})?.name !== 'AbortError') {
+      if ((err as {name?: string})?.name === 'AbortError') {
+        setStatusMessage('Mock enrichment cancelled.');
+      } else {
         setErrorMessage(
           err instanceof LabApiError
             ? `${err.structured.code}: ${err.structured.message}`
@@ -353,6 +366,14 @@ export const LabScreen = () => {
         setIsEnriching(false);
       }
     }
+  };
+
+  const handleCancelEnrichment = () => {
+    enrichSeqRef.current += 1;
+    enrichAbortRef.current?.abort();
+    enrichAbortRef.current = null;
+    setIsEnriching(false);
+    setStatusMessage('Mock enrichment cancelled.');
   };
 
   const activeDoc = ingestion?.document;
@@ -524,8 +545,16 @@ export const LabScreen = () => {
               </div>
               <div className="flex flex-wrap gap-2">
                 <span className="px-3 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold">
-                  Evidence Verified: {validation?.evidenceVerified ? 'Yes (Text Match)' : 'No'}
+                  All Claims Verified:{' '}
+                  {validation?.allClaimsEvidenceVerified ? 'Yes (Text Match)' : 'No'}
                 </span>
+                {validation && (
+                  <span className="px-3 py-1 rounded-full bg-surface-container-high text-on-surface text-[11px] font-bold">
+                    Coverage: {validation.evidenceCoverage.verifiedExcerptClaims}/
+                    {validation.evidenceCoverage.totalClaims} (
+                    {validation.evidenceCoverage.coveragePercent}%)
+                  </span>
+                )}
                 <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-200 text-[11px] font-bold">
                   Clinically Validated: No
                 </span>
@@ -571,7 +600,7 @@ export const LabScreen = () => {
                       </div>
                       {claim.evidenceReferences[0] && (
                         <p className="text-[11px] text-on-surface-variant">
-                          Page {claim.evidenceReferences[0].pageNumber ?? 1} • Chunk{' '}
+                          {formatEvidencePageLabel(claim.evidenceReferences[0])} • Chunk{' '}
                           <code>{claim.evidenceReferences[0].chunkId}</code> • Offsets{' '}
                           {claim.evidenceReferences[0].span.startOffset}..
                           {claim.evidenceReferences[0].span.endOffset}
@@ -593,17 +622,28 @@ export const LabScreen = () => {
                 <Search size={18} className="text-primary" />
                 <span>Source-Aware Retrieval (Offline BM25)</span>
               </h3>
-              <button
-                type="button"
-                onClick={handleRunMockEnrichment}
-                disabled={isEnriching}
-                className="px-4 py-1.5 rounded-full bg-surface-container-high border border-primary/30 text-xs font-semibold text-primary flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Sparkles size={13} />
-                <span>
-                  {isEnriching ? 'Running Mock Enrichment...' : 'Run Mock Enrichment (Simulated)'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRunMockEnrichment}
+                  disabled={isEnriching}
+                  className="px-4 py-1.5 rounded-full bg-surface-container-high border border-primary/30 text-xs font-semibold text-primary flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Sparkles size={13} />
+                  <span>
+                    {isEnriching ? 'Running Mock Enrichment...' : 'Run Mock Enrichment (Simulated)'}
+                  </span>
+                </button>
+                {isEnriching && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEnrichment}
+                    className="px-3 py-1.5 rounded-full bg-red-500/15 text-red-200 border border-red-400/30 text-xs font-semibold"
+                  >
+                    Cancel Enrichment
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex gap-2">
@@ -653,17 +693,49 @@ export const LabScreen = () => {
             {mockEnrichment && (
               <div
                 data-testid="mock-enrichment-card"
-                className="rounded-2xl bg-primary/10 border border-primary/25 p-4 text-xs space-y-2"
+                className="rounded-2xl bg-primary/10 border border-primary/25 p-4 text-xs space-y-2.5"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-primary uppercase tracking-wider">
-                    Mock Enrichment Output ({mockEnrichment.modelId})
+                    Mock Knowledge Enrichment ({mockEnrichment.modelId})
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-primary/20 text-primary text-[10px] font-bold">
-                    {mockEnrichment.simulated ? 'Simulated Mock Output' : 'Live AI'}
-                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-primary/20 text-primary text-[10px] font-bold">
+                      {mockEnrichment.simulated ? 'Simulated Mock Output' : 'Live AI'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-surface-container-high text-white text-[10px] font-bold">
+                      Coverage: {mockEnrichment.validation.evidenceCoverage.verifiedExcerptClaims}/
+                      {mockEnrichment.validation.evidenceCoverage.totalClaims} (
+                      {mockEnrichment.validation.evidenceCoverage.coveragePercent}%)
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-bold">
+                      Clinically Validated: No
+                    </span>
+                  </div>
                 </div>
-                <p className="text-white">{mockEnrichment.structuredContent.summary}</p>
+                <p className="text-white">{mockEnrichment.knowledgeObject.summary}</p>
+                <ul className="space-y-1.5">
+                  {mockEnrichment.knowledgeObject.claims.map((claim) => (
+                    <li
+                      key={claim.id}
+                      className="rounded-xl bg-black/20 border border-white/5 px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-on-surface">{claim.claimText}</span>
+                        <span className="text-primary font-semibold shrink-0">
+                          {claim.evidenceVerificationStatus}
+                        </span>
+                      </div>
+                      {claim.evidenceReferences[0] && (
+                        <p className="text-on-surface-variant text-[10px] mt-1">
+                          {formatEvidencePageLabel(claim.evidenceReferences[0])} • Offsets{' '}
+                          {claim.evidenceReferences[0].span.startOffset}..
+                          {claim.evidenceReferences[0].span.endOffset}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </form>

@@ -13,7 +13,7 @@ import {
 } from '@medforge/schemas';
 import {ChunkingOptions, chunkSourceDocument} from './chunking.js';
 import {sha256Hex} from './hash.js';
-import {normalizeEducationalText} from './normalization.js';
+import {normalizeEducationalText, TextNormalizationOptions} from './normalization.js';
 
 export interface TextIngestionInput {
   rawText: string;
@@ -24,11 +24,16 @@ export interface TextIngestionInput {
   license?: string;
   attribution?: string;
   maxBytes?: number;
+  maxRawExtractedChars?: number;
+  maxExtractedChars?: number;
+  normalizationOptions?: TextNormalizationOptions;
   chunkOptions?: ChunkingOptions;
   ingestedAt?: string;
 }
 
 const DEFAULT_MAX_TEXT_BYTES = 512 * 1024;
+const DEFAULT_MAX_RAW_CHARS = 500_000;
+const DEFAULT_MAX_EXTRACTED_CHARS = 250_000;
 
 function inferTitleFromMarkdown(text: string, fallback: string): string {
   const match = /^#{1,6}\s+(.+)$/m.exec(text);
@@ -37,12 +42,14 @@ function inferTitleFromMarkdown(text: string, fallback: string): string {
 
 /**
  * Ingests a plain text or Markdown educational document offline into a verified
- * SourceDocument + deterministic DocumentChunks, preserving SHA-256 identity and
- * best-effort PHI friction flags.
+ * SourceDocument + deterministic DocumentChunks, preserving SHA-256 identity,
+ * normalized text fingerprint (`extractedTextHash`), and best-effort PHI friction flags.
  */
 export function ingestTextDocument(input: TextIngestionInput): IngestionResult {
   const sourceType = input.sourceType ?? 'markdown';
   const maxBytes = input.maxBytes ?? DEFAULT_MAX_TEXT_BYTES;
+  const maxRawChars = input.maxRawExtractedChars ?? DEFAULT_MAX_RAW_CHARS;
+  const maxExtractedChars = input.maxExtractedChars ?? DEFAULT_MAX_EXTRACTED_CHARS;
   const byteLength = new TextEncoder().encode(input.rawText).byteLength;
 
   if (byteLength > maxBytes) {
@@ -50,6 +57,18 @@ export function ingestTextDocument(input: TextIngestionInput): IngestionResult {
       status: 'rejected',
       code: 'FILE_TOO_LARGE',
       message: `Document exceeds maximum allowed ${maxBytes} bytes (${byteLength} bytes provided).`,
+      chunks: [],
+      deduplicated: false,
+      warnings: [],
+      privacyFlags: [],
+    });
+  }
+
+  if (input.rawText.length > maxRawChars) {
+    return IngestionResultSchema.parse({
+      status: 'rejected',
+      code: 'EXTRACTION_CHAR_LIMIT_EXCEEDED',
+      message: `Raw document text exceeds limit of ${maxRawChars} characters (${input.rawText.length} characters provided).`,
       chunks: [],
       deduplicated: false,
       warnings: [],
@@ -69,7 +88,7 @@ export function ingestTextDocument(input: TextIngestionInput): IngestionResult {
     });
   }
 
-  const normalized = normalizeEducationalText(input.rawText);
+  const normalized = normalizeEducationalText(input.rawText, input.normalizationOptions);
   if (!normalized.normalizedText) {
     return IngestionResultSchema.parse({
       status: 'rejected',
@@ -82,7 +101,20 @@ export function ingestTextDocument(input: TextIngestionInput): IngestionResult {
     });
   }
 
+  if (normalized.normalizedText.length > maxExtractedChars) {
+    return IngestionResultSchema.parse({
+      status: 'rejected',
+      code: 'EXTRACTION_CHAR_LIMIT_EXCEEDED',
+      message: `Normalized document text exceeds limit of ${maxExtractedChars} characters.`,
+      chunks: [],
+      deduplicated: false,
+      warnings: [],
+      privacyFlags: [],
+    });
+  }
+
   const contentHash = sha256Hex(input.rawText);
+  const extractedTextHash = sha256Hex(normalized.normalizedText);
   const title =
     input.title?.trim() ||
     inferTitleFromMarkdown(normalized.normalizedText, input.fileName?.trim() || 'Untitled Study Note');
@@ -102,6 +134,7 @@ export function ingestTextDocument(input: TextIngestionInput): IngestionResult {
   const doc: SourceDocument = SourceDocumentSchema.parse({
     id: `doc-${contentHash.slice(0, 16)}`,
     contentHash,
+    extractedTextHash,
     metadata: {
       title,
       sourceType,

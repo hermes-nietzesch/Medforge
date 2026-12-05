@@ -37,9 +37,9 @@ MedForge AI is an **npm workspaces monorepo** separating shared Zod contracts, d
 ```
 
 - **Credential-Free Client & Deterministic Core:** `@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/providers`, and `@medforge/web` contain zero vendor SDKs, zero PDF parser binaries, and zero API keys.
-- **Server-Only Isolation:** `@medforge/providers-server` (AI SDKs) and `@medforge/knowledge-server` (`pdfjs-dist`) run strictly server-side, enforced by workspace dependency boundaries, Vite's `forbidServerOnlyImports()`, `assertServerRuntime()` / `assertKnowledgeServerRuntime()`, negative bundler tests, and CI bundle scans.
-- **API Gateway (`@medforge/api`):** Exposes `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, `/api/v1/knowledge/ingest`, `/api/v1/knowledge/retrieve`, and `/api/v1/knowledge/validate` with bounded streaming body readers and rate limits.
-- **Frontend Reference (`@medforge/web`):** `MentorScreen` (mock-only in browser) and `LabScreen` (intentional file upload, deterministic BM25 retrieval, evidence display, and optional mock enrichment) perform zero automatic background requests on navigation.
+- **Server-Only Isolation:** `@medforge/providers-server` (AI SDKs) and `@medforge/knowledge-server` (`pdfjs-dist` worker-thread extraction) run strictly server-side, enforced by workspace dependency boundaries, Vite's `forbidServerOnlyImports()`, `assertServerRuntime()` / `assertKnowledgeServerRuntime()`, negative bundler tests, and CI bundle scans.
+- **API Gateway (`@medforge/api`):** Exposes `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, `/api/v1/knowledge/ingest`, `/api/v1/knowledge/retrieve`, `/api/v1/knowledge/validate`, and `/api/v1/knowledge/enrich` with source integrity validation, bounded streaming body readers, extraction concurrency limits, and local-development vs authenticated production trust boundaries.
+- **Frontend Reference (`@medforge/web`):** `MentorScreen` (mock-only in browser) and `LabScreen` (intentional file upload, deterministic BM25 retrieval, evidence coverage & page-range display, and dedicated `/api/v1/knowledge/enrich` mock enrichment with cancel/stale guards) perform zero automatic background requests on navigation.
 
 ---
 

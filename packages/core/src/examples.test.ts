@@ -98,23 +98,33 @@ describe('Executable developer examples', () => {
     expect(retOut.example).toBe('knowledge-bm25-retrieval');
     expect(retOut.rankingMethod).toBe('bm25-lexical');
     expect(retOut.returnedCount).toBe(1);
+    expect(retOut.syntheticBenchmark).toMatchObject({
+      evaluationScope: 'synthetic-software-evaluation-not-clinical-validation',
+      queryCount: 10,
+      datasetSize: {documentCount: 8},
+    });
 
     const valOut = runExample('examples/knowledge-object-validation.ts');
     expect(valOut.example).toBe('knowledge-object-validation');
     expect(valOut.valid).toBe(true);
     expect(valOut.evidenceVerified).toBe(true);
+    expect(valOut.allClaimsEvidenceVerified).toBe(true);
     expect(valOut.medicallyValidated).toBe(false);
 
     const fabOut = runExample('examples/knowledge-fabricated-evidence-check.ts');
     expect(fabOut.example).toBe('knowledge-fabricated-evidence-check');
     expect(fabOut.valid).toBe(false);
     expect(fabOut.evidenceVerified).toBe(false);
-    expect(fabOut.findingCodes).toContain('MISSING_DOCUMENT');
+    expect(fabOut.findingCodes).toEqual(
+      expect.arrayContaining(['UNDECLARED_EVIDENCE_DOCUMENT', 'MISSING_DOCUMENT']),
+    );
 
     const enrichOut = runExample('examples/knowledge-mock-enrichment.ts');
     expect(enrichOut.example).toBe('knowledge-mock-enrichment');
     expect(enrichOut.executionMode).toBe('mock');
     expect(enrichOut.simulated).toBe(true);
+    expect(enrichOut.sourceExtracted).toBe(false);
+    expect(enrichOut.allClaimsEvidenceVerified).toBe(true);
     expect(enrichOut.medicallyValidated).toBe(false);
   }, 20000);
 });

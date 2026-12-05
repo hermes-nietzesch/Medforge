@@ -6,6 +6,7 @@
 export {assertKnowledgeServerRuntime} from './runtimeGuard.js';
 export {
   DEFAULT_INGESTION_LIMITS,
+  ExtractionConcurrencyLimiter,
   ingestDocumentBuffer,
   type BufferIngestionInput,
   type DocumentIngestionLimits,

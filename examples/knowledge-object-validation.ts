@@ -30,6 +30,8 @@ console.log(
       claimsCount: ko.claims.length,
       valid: validation.valid,
       evidenceVerified: validation.evidenceVerified,
+      allClaimsEvidenceVerified: validation.allClaimsEvidenceVerified,
+      evidenceCoverage: validation.evidenceCoverage,
       medicallyValidated: validation.medicallyValidated,
       clinicallyValidated: validation.clinicallyValidated,
       note: validation.note,

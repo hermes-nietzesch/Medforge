@@ -44,13 +44,15 @@ Sprint 1 explicitly separates schema validity from AI origin, grounding, and cli
 | `DocumentMetadata` | Document title, source format, MIME, byte length, page count, optional license/attribution | `sourceType` (`plain-text` \| `markdown` \| `pdf`), `pageCount >= 1` |
 | `ExtractedPage` | Per-page raw + normalized text and coordinate range | `coordinateSystem: 'utf16-document-normalized'`, `endOffset >= startOffset` |
 | `TextSpan` | Explicit slice range within document or chunk text | `endOffset > startOffset`, explicit `coordinateSystem` |
-| `SourceDocument` | Full normalized educational source with SHA-256 hash | `contentHash` (`64`-char hex), non-empty `pages`, `EducationalMetadata` |
-| `DocumentChunk` | Deterministically sized source-aligned slice | `span` slices `document.normalizedText`, `pageEnd >= pageStart`, `chunkHash` |
-| `EvidenceReference` | Pointer to supporting excerpt | `documentId`, `chunkId`, optional `pageNumber` & `documentHash`, exact `span` & `excerpt` |
+| `SourceDocument` | Full normalized educational source with dual SHA-256 fingerprints | `contentHash` (raw text/PDF bytes), `extractedTextHash` (`sha256(normalizedText)`), non-empty `pages`, `EducationalMetadata` |
+| `DocumentChunk` | Deterministically sized source-aligned slice with document-scoped unique ID | `id` includes document identity hash, `span` slices `document.normalizedText`, `pageEnd >= pageStart`, `chunkHash` |
+| `EvidenceReference` | Pointer to supporting excerpt | `documentId`, `chunkId`, single-page `pageNumber` (disallowed on multi-page spans), paired `pageStart`/`pageEnd`, exact `span` & `excerpt` |
 | `MedicalConcept` | Concept metadata with conservative normalized key | `sourceDocumentIds` non-empty, explicit `contentOrigin` |
-| `KnowledgeClaim` | Categorized educational assertion | Rejects `verified-excerpt` without `EvidenceReference[]`; `medicallyReviewed: false`, `clinicallyValidated: false` |
-| `KnowledgeObject` | Bundled source-grounded educational knowledge artifact | `provenance.evidenceSupported` requires at least one verified-excerpt claim |
+| `KnowledgeClaim` | Categorized educational assertion | Optional `conceptId` (never forces unrelated concept), rejects `verified-excerpt` without `EvidenceReference[]`; `medicallyReviewed: false`, `clinicallyValidated: false` |
+| `EvidenceCoverage` | Truthful claim coverage summary | `totalClaims`, `verifiedExcerptClaims`, `unsupportedClaims`, `mismatchedClaims`, `missingSourceClaims`, `coveragePercent`, `allClaimsEvidenceVerified`, `coverageStatus` (`complete` \| `partial` \| `none`) |
+| `KnowledgeObject` | Bundled source-grounded educational knowledge artifact | Enforces `provenance.allClaimsEvidenceVerified`, `hasVerifiedExcerpts`, `evidenceCoverage`, and forbids `sourceExtracted: true` on `ai-generated`/`synthetic` outputs |
 | `KnowledgeCollection` | Container grouping documents, chunks, and knowledge objects | Shared `EducationalMetadata` |
 | `RetrievalQuery` & `RetrievalResult` | Bounded BM25 lexical search request & ranked results | `rankingMethod: 'bm25-lexical'`, non-empty `limitations` |
 | `IngestionResult` | Normalized ingestion status envelope | `status` (`ok` \| `ocr_required` \| `rejected`), `privacyFlags` |
-| `KnowledgeValidationResult` | Combined schema + verbatim excerpt check report | `medicallyValidated: false`, `clinicallyValidated: false`, explicit verification note |
+| `KnowledgeValidationResult` | Combined integrity + schema + verbatim excerpt check report | `allClaimsEvidenceVerified`, `evidenceCoverage`, `evidenceVerified === (valid && allClaimsEvidenceVerified)`, `medicallyValidated: false`, `clinicallyValidated: false` |
+| `AIKnowledgeEnrichmentProposal` & `KnowledgeEnrichmentOutput` | Task-specific `knowledge-extraction` payload & validated output | Validated strictly for live enrichment with zero simulated fallback |

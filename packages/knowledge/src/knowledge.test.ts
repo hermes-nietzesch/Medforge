@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {describe, expect, it} from 'vitest';
 import {
   buildDeterministicKnowledgeObject,
+  buildEvidencePageFields,
   chunkSourceDocument,
   createUnverifiedClaim,
   deduplicateChunks,
@@ -14,9 +15,13 @@ import {
   detectDuplicateConcepts,
   ingestTextDocument,
   normalizeEducationalText,
+  resolveSpanPageRange,
   retrieveChunks,
+  runSyntheticRetrievalBenchmark,
   sha256Hex,
+  SourceIntegrityError,
   validateKnowledgeObject,
+  validateSourceIntegrity,
   verifyEvidenceReference,
 } from './index.js';
 
@@ -26,28 +31,40 @@ describe('@medforge/knowledge deterministic engine', () => {
     expect(sha256Hex(sample)).toBe(createHash('sha256').update(sample, 'utf8').digest('hex'));
   });
 
-  it('normalizes Unicode, whitespace, and PDF line wraps without corrupting decimals, units, or medical terms', () => {
+  it('conservatively normalizes medical text, preserves hyphens/numbers/units by default, and supports opt-in PDF dehyphenation', () => {
     const raw =
-      'Cafe\u0301   acute   chole-\r\ncystitis   note\r\n\r\n##   \r\n\r\nAdminister 0.5 mg/kg IV q6h (≤ 4.0 g/day, 50 µg/mL, pH 7.35) for beta-blocker & COVID-19 review at 37.5 °C.';
-    const res = normalizeEducationalText(raw);
+      'Cafe\u0301   acute   beta-\r\nblocker   note\r\n\r\n##   \r\n\r\nAdminister 0.5 mg/kg IV q6h (≤ 4.0 g/day, 50 µg/mL, pH 7.35, delta -5.2 ± 0.1) for T-cell, COVID-19 & 5-FU review at 37.5 °C (≥ 36.0 °C).';
 
-    expect(res.normalizedText).toContain('Café');
-    expect(res.normalizedText).toContain('cholecystitis');
-    expect(res.normalizedText).toContain('0.5 mg/kg IV q6h (≤ 4.0 g/day, 50 µg/mL, pH 7.35)');
-    expect(res.normalizedText).toContain('beta-blocker & COVID-19');
-    expect(res.normalizedText).toContain('37.5 °C');
-    expect(res.normalizedText).not.toContain('##   ');
-    expect(res.transformationsApplied).toEqual(
+    const conservative = normalizeEducationalText(raw);
+    expect(conservative.normalizedText).toContain('Café');
+    // Preserves hyphenated line break by default
+    expect(conservative.normalizedText).toContain('beta-\nblocker');
+    expect(conservative.normalizedText).toContain(
+      '0.5 mg/kg IV q6h (≤ 4.0 g/day, 50 µg/mL, pH 7.35, delta -5.2 ± 0.1)',
+    );
+    expect(conservative.normalizedText).toContain('T-cell, COVID-19 & 5-FU');
+    expect(conservative.normalizedText).toContain('37.5 °C (≥ 36.0 °C)');
+    expect(conservative.normalizedText).not.toContain('##   ');
+    expect(conservative.transformationsApplied).toEqual(
       expect.arrayContaining([
         'unicode-nfc',
         'normalize-line-endings',
-        'repair-pdf-line-break-hyphenation',
         'remove-empty-headings',
         'collapse-whitespace-and-blank-sections',
       ]),
     );
-    expect(res.exactRawMappingPreserved).toBe(false);
-    expect(res.mappingLimitations.length).toBeGreaterThan(0);
+    expect(conservative.transformationsApplied).not.toContain('repair-pdf-line-break-hyphenation');
+    expect(conservative.exactRawMappingPreserved).toBe(false);
+    expect(conservative.mappingLimitations.length).toBeGreaterThan(0);
+
+    // Explicit opt-in joins lowercase line-break hyphenation while warning about limitations
+    const dehyphenated = normalizeEducationalText('chole-\ncystitis and beta-\nblocker', {
+      repairPdfLineBreakHyphens: true,
+    });
+    expect(dehyphenated.normalizedText).toBe('cholecystitis and betablocker');
+    expect(dehyphenated.transformationsApplied).toContain('repair-pdf-line-break-hyphenation');
+    expect(dehyphenated.exactRawMappingPreserved).toBe(false);
+    expect(dehyphenated.mappingLimitations[0]).toContain('Opt-in PDF line-break dehyphenation');
   });
 
   it('chunks deterministically within size caps, handles huge paragraphs, and preserves exact normalized offsets and page ranges', () => {
@@ -58,6 +75,7 @@ describe('@medforge/knowledge deterministic engine', () => {
     const multiPageDoc = {
       id: 'doc-multipage-1',
       contentHash: sha256Hex(fullNormalized),
+      extractedTextHash: sha256Hex(fullNormalized),
       metadata: {
         title: 'Multi-Page Surgical Outline',
         sourceType: 'pdf' as const,
@@ -117,6 +135,279 @@ describe('@medforge/knowledge deterministic engine', () => {
     expect(chunks[chunks.length - 1].pageEnd).toBe(2);
   });
 
+  it('generates globally unique chunk IDs across distinct documents with identical passages while keeping identical chunkHashes', () => {
+    const sharedText = '# Sepsis Guideline\nAdminister early isotonic crystalloid resuscitation.';
+    const first = ingestTextDocument({rawText: sharedText, title: 'Hospital A Note'});
+    const second = ingestTextDocument({rawText: sharedText, title: 'Hospital B Note'});
+
+    const docA = first.document!;
+    const docB = {...second.document!, id: 'doc-distinct-copy-b'};
+    const chunksA = chunkSourceDocument(docA);
+    const chunksB = chunkSourceDocument(docB);
+
+    expect(chunksA[0].id).not.toBe(chunksB[0].id);
+    expect(chunksA[0].chunkHash).toBe(chunksB[0].chunkHash);
+    expect(chunksA[0].documentId).toBe(docA.id);
+    expect(chunksB[0].documentId).toBe(docB.id);
+
+    // Identical repeated ingestion retains deterministic chunk IDs
+    expect(chunkSourceDocument(docA)[0].id).toBe(chunksA[0].id);
+
+    const chunkDedup = deduplicateChunks([...chunksA, ...chunksB]);
+    expect(chunkDedup).toHaveLength(1);
+    expect(chunkDedup[0].sources.map((s) => s.chunkId)).toEqual([chunksA[0].id, chunksB[0].id]);
+    expect(chunkDedup[0].sources.map((s) => s.documentId)).toEqual([docA.id, docB.id]);
+  });
+
+  it('resolves exact multi-page evidence spans, converts chunk-local offsets, and rejects misattributed pages', () => {
+    const p1 = 'Page one introductory anatomy text.';
+    const p2 = ''; // Empty scanned/blank middle page
+    const p3 = 'Page three confirmatory ultrasound finding is definitive.';
+    const fullNormalized = `${p1}\n\n${p3}`;
+    const p3Start = p1.length + 2;
+
+    const multiDoc = {
+      id: 'doc-3page-attribution',
+      contentHash: sha256Hex(fullNormalized),
+      extractedTextHash: sha256Hex(fullNormalized),
+      metadata: {
+        title: 'Three-Page Study Note',
+        sourceType: 'pdf' as const,
+        mimeType: 'application/pdf',
+        byteLength: fullNormalized.length,
+        pageCount: 3,
+        specialty: 'Surgery',
+        ingestedAt: '2026-12-06T00:00:00.000Z',
+        extractionMethod: 'pdf-text' as const,
+      },
+      rawText: fullNormalized,
+      normalizedText: fullNormalized,
+      pages: [
+        {
+          pageNumber: 1,
+          rawText: p1,
+          normalizedText: p1,
+          startOffset: 0,
+          endOffset: p1.length,
+          coordinateSystem: 'utf16-document-normalized' as const,
+        },
+        {
+          pageNumber: 2,
+          rawText: p2,
+          normalizedText: '',
+          startOffset: p1.length,
+          endOffset: p1.length,
+          coordinateSystem: 'utf16-document-normalized' as const,
+        },
+        {
+          pageNumber: 3,
+          rawText: p3,
+          normalizedText: p3,
+          startOffset: p3Start,
+          endOffset: fullNormalized.length,
+          coordinateSystem: 'utf16-document-normalized' as const,
+        },
+      ],
+      extractionWarnings: [],
+      educationalMetadata: {
+        educationalUseOnly: true as const,
+        clinicallyValidated: false as const,
+        contentOrigin: 'synthetic' as const,
+        disclaimer: 'Educational use only.',
+      },
+    };
+
+    // Single chunk spans page 1 through page 3
+    const chunks = chunkSourceDocument(multiDoc, {maxChunkChars: 400, overlapChars: 0});
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].pageStart).toBe(1);
+    expect(chunks[0].pageEnd).toBe(3);
+
+    // Chunk-local offset for page 3 sentence must resolve to page 3, NOT page 1
+    const excerptP3 = 'confirmatory ultrasound finding';
+    const localStart = chunks[0].text.indexOf(excerptP3);
+    expect(localStart).toBeGreaterThan(p1.length);
+
+    const localValid = verifyEvidenceReference(
+      {
+        documentId: multiDoc.id,
+        chunkId: chunks[0].id,
+        pageNumber: 3,
+        pageStart: 3,
+        pageEnd: 3,
+        span: {
+          startOffset: localStart,
+          endOffset: localStart + excerptP3.length,
+          coordinateSystem: 'utf16-chunk-text',
+        },
+        excerpt: excerptP3,
+      },
+      [multiDoc],
+      chunks,
+    );
+    expect(localValid.verified).toBe(true);
+
+    // Misattributing page 3 quote as pageNumber: 1 (old bug) fails verification
+    const wrongSinglePage = verifyEvidenceReference(
+      {
+        documentId: multiDoc.id,
+        chunkId: chunks[0].id,
+        pageNumber: 1,
+        span: {
+          startOffset: localStart,
+          endOffset: localStart + excerptP3.length,
+          coordinateSystem: 'utf16-chunk-text',
+        },
+        excerpt: excerptP3,
+      },
+      [multiDoc],
+      chunks,
+    );
+    expect(wrongSinglePage.verified).toBe(false);
+    expect(wrongSinglePage.findings[0].code).toBe('INVALID_PAGE_REFERENCE');
+
+    // Cross-page range resolved accurately with pageStart/pageEnd and omitted pageNumber
+    const crossRange = resolveSpanPageRange(multiDoc.pages, 5, fullNormalized.length - 5)!;
+    expect(crossRange).toEqual({pageStart: 1, pageEnd: 3});
+    expect(buildEvidencePageFields(crossRange)).toEqual({pageStart: 1, pageEnd: 3});
+
+    const crossPageValid = verifyEvidenceReference(
+      {
+        documentId: multiDoc.id,
+        chunkId: chunks[0].id,
+        pageStart: 1,
+        pageEnd: 3,
+        span: {
+          startOffset: 0,
+          endOffset: fullNormalized.length,
+          coordinateSystem: 'utf16-document-normalized',
+        },
+        excerpt: fullNormalized,
+      },
+      [multiDoc],
+      chunks,
+    );
+    expect(crossPageValid.verified).toBe(true);
+
+    // KnowledgeObject claim originating on page 3 attributes page 3 automatically
+    const ko = buildDeterministicKnowledgeObject({document: multiDoc, chunks});
+    const koValidation = validateKnowledgeObject(ko, [multiDoc], chunks);
+    expect(koValidation.valid).toBe(true);
+    expect(koValidation.allClaimsEvidenceVerified).toBe(true);
+  });
+
+  it('rejects altered chunk text, mismatched hashes, duplicate IDs, fabricated docs, and unrelated evidence', () => {
+    const ingested = ingestTextDocument({
+      rawText: '# Acute Cholecystitis\nMurphy sign indicates inspiratory arrest on RUQ palpation.',
+      specialty: 'Surgery',
+    });
+    const doc = ingested.document!;
+    const chunk = ingested.chunks[0];
+
+    expect(validateSourceIntegrity([doc], [chunk]).valid).toBe(true);
+
+    // Altered chunk text
+    const alteredChunk = {...chunk, text: chunk.text.replace('RUQ', 'LUQ')};
+    expect(validateSourceIntegrity([doc], [alteredChunk]).findings.map((f) => f.code)).toEqual(
+      expect.arrayContaining(['CHUNK_HASH_MISMATCH', 'CHUNK_TEXT_MISMATCH']),
+    );
+    expect(() => retrieveChunks([alteredChunk], [doc], {query: 'Murphy'})).toThrow(
+      SourceIntegrityError,
+    );
+
+    // Tampered extractedTextHash
+    const tamperedHashDoc = {...doc, extractedTextHash: 'f'.repeat(64)};
+    expect(validateSourceIntegrity([tamperedHashDoc], [chunk]).findings[0].code).toBe(
+      'DOCUMENT_EXTRACTED_TEXT_HASH_MISMATCH',
+    );
+
+    // Duplicate document IDs and duplicate chunk IDs
+    expect(validateSourceIntegrity([doc, doc], [chunk]).findings[0].code).toBe(
+      'DUPLICATE_DOCUMENT_ID',
+    );
+    expect(validateSourceIntegrity([doc], [chunk, chunk]).findings[0].code).toBe(
+      'DUPLICATE_CHUNK_ID',
+    );
+
+    // Partial coverage vs complete coverage reporting
+    const ko = buildDeterministicKnowledgeObject({document: doc, chunks: [chunk]});
+    const unverified = createUnverifiedClaim({
+      category: 'management-principles',
+      claimText: 'Supplemental educator note without source quote.',
+    });
+    const partialKo = {
+      ...ko,
+      claims: [...ko.claims, unverified],
+      provenance: {
+        ...ko.provenance,
+        allClaimsEvidenceVerified: false,
+        hasVerifiedExcerpts: true,
+        evidenceCoverage: {
+          totalClaims: 2,
+          verifiedExcerptClaims: 1,
+          unsupportedClaims: 1,
+          mismatchedClaims: 0,
+          missingSourceClaims: 0,
+          coveragePercent: 50,
+          allClaimsEvidenceVerified: false,
+          coverageStatus: 'partial' as const,
+        },
+      },
+    };
+    const partialReport = validateKnowledgeObject(partialKo, [doc], [chunk]);
+    expect(partialReport.valid).toBe(true);
+    expect(partialReport.allClaimsEvidenceVerified).toBe(false);
+    expect(partialReport.evidenceVerified).toBe(false);
+    expect(partialReport.evidenceCoverage.coveragePercent).toBe(50);
+    expect(partialReport.evidenceCoverage.coverageStatus).toBe('partial');
+
+    // Invalid concept reference on claim
+    const badConceptKo = {
+      ...ko,
+      claims: [{...ko.claims[0], conceptId: 'concept-does-not-exist'}],
+    };
+    const badConceptReport = validateKnowledgeObject(badConceptKo, [doc], [chunk]);
+    expect(badConceptReport.valid).toBe(false);
+    expect(badConceptReport.findings.some((f) => f.code === 'INVALID_CONCEPT_REFERENCE')).toBe(true);
+
+    // Unrelated evidence doc outside KnowledgeObject.sourceDocumentIds
+    const otherDocRes = ingestTextDocument({
+      rawText: '# Other Topic\nSplenic flexure blood supply is a watershed zone.',
+      title: 'Other',
+    });
+    const otherDoc = otherDocRes.document!;
+    const otherChunk = otherDocRes.chunks[0];
+    const unrelatedKo = {
+      ...ko,
+      claims: [
+        {
+          ...ko.claims[0],
+          evidenceReferences: [
+            {
+              documentId: otherDoc.id,
+              documentHash: otherDoc.contentHash,
+              chunkId: otherChunk.id,
+              pageNumber: 1,
+              pageStart: 1,
+              pageEnd: 1,
+              span: otherChunk.span,
+              excerpt: otherChunk.text,
+            },
+          ],
+        },
+      ],
+    };
+    const unrelatedReport = validateKnowledgeObject(
+      unrelatedKo,
+      [doc, otherDoc],
+      [chunk, otherChunk],
+    );
+    expect(unrelatedReport.valid).toBe(false);
+    expect(unrelatedReport.findings.some((f) => f.code === 'UNDECLARED_EVIDENCE_DOCUMENT')).toBe(
+      true,
+    );
+  });
+
   it('ingests markdown offline, detects PHI warnings without claiming anonymization, and validates/rejects evidence accurately', () => {
     const md = [
       '# Acute Cholecystitis',
@@ -145,16 +436,9 @@ describe('@medforge/knowledge deterministic engine', () => {
     expect(validReport.valid).toBe(true);
     expect(validReport.schemaValid).toBe(true);
     expect(validReport.evidenceVerified).toBe(true);
+    expect(validReport.allClaimsEvidenceVerified).toBe(true);
     expect(validReport.medicallyValidated).toBe(false);
     expect(validReport.clinicallyValidated).toBe(false);
-
-    // Explicitly supports unverified claims without fabricating citations
-    const unverified = createUnverifiedClaim({
-      category: 'management-principles',
-      claimText: 'Supplemental educator review note without a source excerpt.',
-    });
-    expect(unverified.evidenceVerificationStatus).toBe('unverified');
-    expect(unverified.evidenceReferences).toEqual([]);
 
     // Reject fabricated document ID, wrong page, and mismatched excerpt
     const fabricatedDoc = verifyEvidenceReference(
@@ -179,28 +463,18 @@ describe('@medforge/knowledge deterministic engine', () => {
     expect(mismatchedExcerpt.verified).toBe(false);
     expect(mismatchedExcerpt.findings[0].code).toBe('EXCERPT_MISMATCH');
 
-    const tamperedKo = {
-      ...ko,
-      claims: [
-        {
-          ...ko.claims[0],
-          evidenceReferences: [
-            {
-              ...ko.claims[0].evidenceReferences[0],
-              excerpt: 'Altered claim quote.',
-            },
-          ],
-        },
-      ],
-    };
-    const invalidKoResult = validateKnowledgeObject(tamperedKo, [doc], ingested.chunks);
-    expect(invalidKoResult.valid).toBe(false);
-    expect(invalidKoResult.evidenceVerified).toBe(false);
-
-    // Rejects NUL bytes & oversized text
+    // Rejects NUL bytes & excessive text limits
     const badBinary = ingestTextDocument({rawText: 'bad\0text', sourceType: 'plain-text'});
     expect(badBinary.status).toBe('rejected');
     expect(badBinary.code).toBe('UNSUPPORTED_BINARY_TEXT');
+
+    const tooManyChars = ingestTextDocument({
+      rawText: 'A'.repeat(200),
+      sourceType: 'plain-text',
+      maxExtractedChars: 100,
+    });
+    expect(tooManyChars.status).toBe('rejected');
+    expect(tooManyChars.code).toBe('EXTRACTION_CHAR_LIMIT_EXCEEDED');
 
     const phiFlagged = ingestTextDocument({
       rawText: 'Patient Name: John Doe\nMRN: 882211\nGallbladder ultrasound review.',
@@ -212,41 +486,22 @@ describe('@medforge/knowledge deterministic engine', () => {
     );
   });
 
-  it('retrieves relevant medical chunks deterministically via BM25 with tie-breaking and filters', () => {
-    const doc1 = ingestTextDocument({
-      rawText:
-        '# Biliary Surgery\nAcute cholecystitis causes Murphy sign, leukocytosis, and RUQ ultrasound wall thickening.',
-      specialty: 'Surgery',
-    });
-    const doc2 = ingestTextDocument({
-      rawText:
-        '# Cardiology Notes\nAnterior STEMI produces ST-segment elevations in leads V1-V4 and troponin elevation.',
-      specialty: 'Cardiology',
-    });
-    const doc3 = ingestTextDocument({
-      rawText:
-        '# Renal Notes\nAcute tubular necrosis presents with muddy brown granular casts on urine microscopy.',
-      specialty: 'Nephrology',
-    });
+  it('retrieves relevant medical chunks deterministically via BM25 and runs reproducible synthetic benchmark reporting known failures', () => {
+    const report1 = runSyntheticRetrievalBenchmark(3);
+    const report2 = runSyntheticRetrievalBenchmark(3);
 
-    const docs = [doc1.document!, doc2.document!, doc3.document!];
-    const allChunks = [...doc1.chunks, ...doc2.chunks, ...doc3.chunks];
-
-    const res = retrieveChunks(allChunks, docs, {
-      query: 'Murphy sign ultrasound cholecystitis',
-      limit: 3,
-    });
-    expect(res.rankingMethod).toBe('bm25-lexical');
-    expect(res.returnedCount).toBe(1);
-    expect(res.matches[0].chunk.documentId).toBe(doc1.document!.id);
-
-    const cardOnly = retrieveChunks(allChunks, docs, {
-      query: 'elevation',
-      limit: 5,
-      specialty: 'Cardiology',
-    });
-    expect(cardOnly.returnedCount).toBe(1);
-    expect(cardOnly.matches[0].chunk.documentId).toBe(doc2.document!.id);
+    expect(report1).toEqual(report2);
+    expect(report1.evaluationScope).toBe('synthetic-software-evaluation-not-clinical-validation');
+    expect(report1.queryCount).toBe(10);
+    expect(report1.datasetSize.documentCount).toBe(8);
+    expect(report1.datasetSize.specialtyCount).toBeGreaterThanOrEqual(5);
+    expect(report1.zeroRelevantQueryCount).toBe(2);
+    expect(report1.metrics.zeroRelevantTrueNegativeRate).toBe(1);
+    expect(report1.metrics.meanReciprocalRank).toBeGreaterThan(0);
+    expect(report1.knownFailureCases.length).toBeGreaterThan(0);
+    expect(report1.knownFailureCases.some((f) => f.category === 'abbreviation-limitation')).toBe(
+      true,
+    );
   });
 
   it('deduplicates identical documents and chunks while preserving provenance and never merging distinct medical terms', () => {
@@ -261,14 +516,14 @@ describe('@medforge/knowledge deterministic engine', () => {
 
     const docA = first.document!;
     const docB = {...second.document!, id: 'doc-copy-b'};
-    const chunkA = first.chunks[0];
-    const chunkB = {...second.chunks[0], id: 'chunk-copy-b', documentId: 'doc-copy-b'};
+    const chunksA = chunkSourceDocument(docA);
+    const chunksB = chunkSourceDocument(docB);
 
     const docDedup = deduplicateDocuments([docA, docB]);
     expect(docDedup.uniqueDocuments).toHaveLength(1);
     expect(docDedup.duplicateGroups[0].duplicateDocumentIds).toEqual(['doc-copy-b']);
 
-    const chunkDedup = deduplicateChunks([chunkA, chunkB]);
+    const chunkDedup = deduplicateChunks([chunksA[0], chunksB[0]]);
     expect(chunkDedup).toHaveLength(1);
     expect(chunkDedup[0].sources.map((s) => s.documentId)).toEqual([docA.id, 'doc-copy-b']);
 

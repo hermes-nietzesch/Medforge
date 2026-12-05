@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {DocumentChunk, DocumentChunkSchema, ExtractedPage, SourceDocument} from '@medforge/schemas';
+import {DocumentChunk, DocumentChunkSchema, SourceDocument} from '@medforge/schemas';
 import {sha256Hex} from './hash.js';
+import {resolveSpanPageRange} from './pageRange.js';
 
 export interface ChunkingOptions {
   maxChunkChars?: number;
@@ -170,37 +171,8 @@ function splitParagraphIntoSentenceRanges(
   return sentenceRanges;
 }
 
-function resolvePageRange(
-  pages: readonly ExtractedPage[],
-  startOffset: number,
-  endOffset: number,
-): {pageStart: number; pageEnd: number} {
-  let pageStart: number | undefined;
-  let pageEnd: number | undefined;
-
-  for (const page of pages) {
-    if (page.endOffset > startOffset && page.startOffset < endOffset) {
-      if (pageStart === undefined || page.pageNumber < pageStart) {
-        pageStart = page.pageNumber;
-      }
-      if (pageEnd === undefined || page.pageNumber > pageEnd) {
-        pageEnd = page.pageNumber;
-      }
-    }
-  }
-
-  if (pageStart !== undefined && pageEnd !== undefined) {
-    return {pageStart, pageEnd};
-  }
-
-  return {
-    pageStart: pages[0]?.pageNumber ?? 1,
-    pageEnd: pages[0]?.pageNumber ?? 1,
-  };
-}
-
 function countRoughTokens(text: string): number {
-  const matches = text.match(/[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*/g);
+  const matches = text.match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu);
   return matches && matches.length > 0 ? matches.length : Math.max(1, text.split(/\s+/).length);
 }
 
@@ -293,13 +265,18 @@ export function chunkSourceDocument(
     windowStartUnitIdx = nextStartIdx;
   }
 
+  const docFingerprint = sha256Hex(`${document.id}:${document.contentHash}`).slice(0, 12);
+
   return chunkBounds.map((bound, index) => {
     const chunkText = text.slice(bound.start, bound.end);
     const chunkHash = sha256Hex(chunkText);
-    const {pageStart, pageEnd} = resolvePageRange(document.pages, bound.start, bound.end);
+    const pageRange = resolveSpanPageRange(document.pages, bound.start, bound.end) ?? {
+      pageStart: document.pages[0]?.pageNumber ?? 1,
+      pageEnd: document.pages[0]?.pageNumber ?? 1,
+    };
 
     return DocumentChunkSchema.parse({
-      id: `chunk-${index}-${chunkHash.slice(0, 12)}`,
+      id: `chunk-${docFingerprint}-${index}-${chunkHash.slice(0, 12)}`,
       documentId: document.id,
       documentHash: document.contentHash,
       chunkHash,
@@ -310,8 +287,8 @@ export function chunkSourceDocument(
         endOffset: bound.end,
         coordinateSystem: 'utf16-document-normalized',
       },
-      pageStart,
-      pageEnd,
+      pageStart: pageRange.pageStart,
+      pageEnd: pageRange.pageEnd,
       sectionHeading: bound.heading,
       tokenCount: countRoughTokens(chunkText),
       specialty: document.metadata.specialty,

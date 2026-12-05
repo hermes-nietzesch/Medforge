@@ -19,6 +19,9 @@ import {
   normalizeConceptKey,
 } from './conceptExtraction.js';
 import {sha256Hex} from './hash.js';
+import {assertSourceIntegrity} from './integrity.js';
+import {buildEvidencePageFields, resolveSpanPageRange} from './pageRange.js';
+import {computeEvidenceCoverage} from './provenance.js';
 
 export interface BuildKnowledgeObjectInput {
   document: SourceDocument;
@@ -42,7 +45,7 @@ export interface UnverifiedClaimInput {
 export function createUnverifiedClaim(input: UnverifiedClaimInput): KnowledgeClaim {
   return KnowledgeClaimSchema.parse({
     id: `claim-unverified-${sha256Hex(input.claimText).slice(0, 12)}`,
-    conceptId: input.conceptId ?? 'concept-unlinked',
+    ...(input.conceptId ? {conceptId: input.conceptId} : {}),
     category: input.category,
     claimText: input.claimText,
     contentOrigin: input.contentOrigin ?? 'deterministic-derived',
@@ -63,47 +66,52 @@ function extractFirstSubstantiveLine(chunkText: string): {line: string; offsetIn
     const trimmed = rawLine.trim();
     if (trimmed.length > 0 && !/^#{1,6}\s+/.test(trimmed)) {
       const leadingSpaces = rawLine.indexOf(trimmed);
+      const sliced = trimmed.slice(0, 280).trimEnd();
       return {
-        line: trimmed.slice(0, 280),
+        line: sliced,
         offsetInChunk: offset + Math.max(0, leadingSpaces),
       };
     }
     offset += rawLine.length + 1;
   }
 
-  const fallback = chunkText.slice(0, Math.min(chunkText.length, 280)).trim();
-  const leading = chunkText.indexOf(fallback);
-  return {line: fallback, offsetInChunk: Math.max(0, leading)};
+  const rawSlice = chunkText.slice(0, Math.min(chunkText.length, 280));
+  const trimmedStartDelta = rawSlice.length - rawSlice.trimStart().length;
+  const fallback = rawSlice.trim();
+  return {line: fallback, offsetInChunk: trimmedStartDelta};
 }
 
 /**
  * Deterministically builds a schema-validated, source-grounded KnowledgeObject
- * from an ingested document and its chunks without requiring any AI provider.
+ * from an internally verified document and its chunks without requiring any AI provider.
  */
 export function buildDeterministicKnowledgeObject(
   input: BuildKnowledgeObjectInput,
 ): KnowledgeObject {
   const {document, chunks} = input;
+  assertSourceIntegrity([document], chunks);
   const maxClaims = Math.max(1, Math.min(20, input.maxClaims ?? 8));
 
   const concepts = extractConceptsDeterministically(document, chunks);
   const conceptByKey = new Map(concepts.map((c) => [c.normalizedKey, c]));
-  const fallbackConcept = concepts[0];
 
   const claims: KnowledgeClaim[] = chunks.slice(0, maxClaims).map((chunk, idx) => {
     const {line, offsetInChunk} = extractFirstSubstantiveLine(chunk.text);
     const spanStart = chunk.span.startOffset + offsetInChunk;
     const spanEnd = spanStart + line.length;
+    const pageRange = resolveSpanPageRange(document.pages, spanStart, spanEnd) ?? {
+      pageStart: chunk.pageStart,
+      pageEnd: chunk.pageEnd,
+    };
 
     const headingKey = chunk.sectionHeading
       ? normalizeConceptKey(chunk.sectionHeading)
       : '';
-    const linkedConcept =
-      conceptByKey.get(headingKey) ?? fallbackConcept;
+    const linkedConcept = conceptByKey.get(headingKey);
 
     return KnowledgeClaimSchema.parse({
       id: `claim-${idx}-${sha256Hex(`${chunk.id}:${line}`).slice(0, 12)}`,
-      conceptId: linkedConcept?.id ?? 'concept-default',
+      ...(linkedConcept ? {conceptId: linkedConcept.id} : {}),
       category: classifyEducationalCategory(line, input.category ?? 'definition'),
       claimText: line,
       contentOrigin: 'source-extracted',
@@ -112,7 +120,7 @@ export function buildDeterministicKnowledgeObject(
           documentId: document.id,
           documentHash: document.contentHash,
           chunkId: chunk.id,
-          pageNumber: chunk.pageStart,
+          ...buildEvidencePageFields(pageRange),
           span: {
             startOffset: spanStart,
             endOffset: spanEnd,
@@ -138,7 +146,10 @@ export function buildDeterministicKnowledgeObject(
     );
   }
 
-  const hasVerified = claims.some((c) => c.evidenceVerificationStatus === 'verified-excerpt');
+  const evidenceCoverage = computeEvidenceCoverage(claims);
+  const hasVerified = evidenceCoverage.verifiedExcerptClaims > 0;
+  const allExtracted =
+    claims.length > 0 && claims.every((c) => c.contentOrigin === 'source-extracted');
 
   return KnowledgeObjectSchema.parse({
     id: `ko-${document.contentHash.slice(0, 16)}`,
@@ -153,10 +164,12 @@ export function buildDeterministicKnowledgeObject(
     validationStatus: 'schema-valid',
     provenance: {
       schemaValid: true,
-      sourceExtracted: hasVerified,
+      sourceExtracted: hasVerified && allExtracted,
       deterministicallyDerived: true,
       aiGenerated: false,
-      evidenceSupported: hasVerified,
+      allClaimsEvidenceVerified: evidenceCoverage.allClaimsEvidenceVerified,
+      hasVerifiedExcerpts: hasVerified,
+      evidenceCoverage,
       medicallyReviewed: false,
       clinicallyValidated: false,
     },

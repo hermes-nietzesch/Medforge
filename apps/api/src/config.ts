@@ -38,8 +38,12 @@ const RawServerEnvSchema = z.object({
   AI_MAX_CONCURRENT_LIVE_REQUESTS: z.coerce.number().int().min(1).max(20).default(2),
   AI_MAX_KNOWLEDGE_BODY_BYTES: z.coerce.number().int().min(4096).max(6291456).default(3145728),
   KNOWLEDGE_MAX_PDF_PAGES: z.coerce.number().int().min(1).max(100).default(30),
+  KNOWLEDGE_MAX_RAW_EXTRACTED_CHARS: z.coerce.number().int().min(1000).max(2000000).default(500000),
   KNOWLEDGE_MAX_EXTRACTED_CHARS: z.coerce.number().int().min(1000).max(1000000).default(250000),
   KNOWLEDGE_EXTRACTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+  KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS: z.coerce.number().int().min(1).max(16).default(2),
+  KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST: z.coerce.number().int().min(1).max(50).default(25),
+  KNOWLEDGE_MAX_CHUNKS_PER_REQUEST: z.coerce.number().int().min(1).max(500).default(250),
 });
 
 export interface ServerConfig {
@@ -57,8 +61,12 @@ export interface ServerConfig {
   maxConcurrentLiveRequests: number;
   maxKnowledgeBodyBytes: number;
   knowledgeMaxPdfPages: number;
+  knowledgeMaxRawExtractedChars: number;
   knowledgeMaxExtractedChars: number;
   knowledgeExtractionTimeoutMs: number;
+  knowledgeMaxConcurrentExtractions: number;
+  knowledgeMaxDocumentsPerRequest: number;
+  knowledgeMaxChunksPerRequest: number;
 }
 
 /**
@@ -81,8 +89,12 @@ export function loadServerConfig(
     AI_MAX_CONCURRENT_LIVE_REQUESTS: env.AI_MAX_CONCURRENT_LIVE_REQUESTS || undefined,
     AI_MAX_KNOWLEDGE_BODY_BYTES: env.AI_MAX_KNOWLEDGE_BODY_BYTES || undefined,
     KNOWLEDGE_MAX_PDF_PAGES: env.KNOWLEDGE_MAX_PDF_PAGES || undefined,
+    KNOWLEDGE_MAX_RAW_EXTRACTED_CHARS: env.KNOWLEDGE_MAX_RAW_EXTRACTED_CHARS || undefined,
     KNOWLEDGE_MAX_EXTRACTED_CHARS: env.KNOWLEDGE_MAX_EXTRACTED_CHARS || undefined,
     KNOWLEDGE_EXTRACTION_TIMEOUT_MS: env.KNOWLEDGE_EXTRACTION_TIMEOUT_MS || undefined,
+    KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS: env.KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS || undefined,
+    KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST: env.KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST || undefined,
+    KNOWLEDGE_MAX_CHUNKS_PER_REQUEST: env.KNOWLEDGE_MAX_CHUNKS_PER_REQUEST || undefined,
   });
 
   if (!parsed.success) {
@@ -147,7 +159,11 @@ export function loadServerConfig(
     maxConcurrentLiveRequests: parsed.data.AI_MAX_CONCURRENT_LIVE_REQUESTS,
     maxKnowledgeBodyBytes: parsed.data.AI_MAX_KNOWLEDGE_BODY_BYTES,
     knowledgeMaxPdfPages: parsed.data.KNOWLEDGE_MAX_PDF_PAGES,
+    knowledgeMaxRawExtractedChars: parsed.data.KNOWLEDGE_MAX_RAW_EXTRACTED_CHARS,
     knowledgeMaxExtractedChars: parsed.data.KNOWLEDGE_MAX_EXTRACTED_CHARS,
     knowledgeExtractionTimeoutMs: parsed.data.KNOWLEDGE_EXTRACTION_TIMEOUT_MS,
+    knowledgeMaxConcurrentExtractions: parsed.data.KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS,
+    knowledgeMaxDocumentsPerRequest: parsed.data.KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST,
+    knowledgeMaxChunksPerRequest: parsed.data.KNOWLEDGE_MAX_CHUNKS_PER_REQUEST,
   };
 }

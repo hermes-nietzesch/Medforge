@@ -12,6 +12,8 @@ import {
   RetrievalResultSchema,
   SourceDocument,
 } from '@medforge/schemas';
+import {assertSourceIntegrity} from './integrity.js';
+import {buildEvidencePageFields} from './pageRange.js';
 
 const STOPWORDS = new Set([
   'a',
@@ -57,6 +59,7 @@ export function retrieveChunks(
   documents: readonly SourceDocument[],
   rawQuery: RetrievalQuery,
 ): RetrievalResult {
+  assertSourceIntegrity(documents, chunks);
   const query = RetrievalQuerySchema.parse(rawQuery);
   const queryTerms = Array.from(new Set(tokenizeMedicalText(query.query)));
 
@@ -172,7 +175,10 @@ export function retrieveChunks(
       documentId: item.chunk.documentId,
       documentHash: item.chunk.documentHash,
       chunkId: item.chunk.id,
-      pageNumber: item.chunk.pageStart,
+      ...buildEvidencePageFields({
+        pageStart: item.chunk.pageStart,
+        pageEnd: item.chunk.pageEnd,
+      }),
       span: item.chunk.span,
       excerpt: item.chunk.text,
     },

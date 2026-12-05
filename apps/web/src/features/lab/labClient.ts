@@ -4,9 +4,9 @@
  */
 
 import {
-  AIProviderResponse,
-  AIProviderResponseSchema,
   DocumentChunk,
+  KnowledgeEnrichmentOutput,
+  KnowledgeEnrichmentOutputSchema,
   KnowledgeIngestApiResponse,
   KnowledgeIngestApiResponseSchema,
   RetrievalResult,
@@ -170,21 +170,17 @@ export async function retrieveLabChunks(
 }
 
 export async function runMockKnowledgeEnrichment(
-  requestId: string,
-  documentTitle: string,
-  excerptText: string,
+  document: SourceDocument,
+  chunks: DocumentChunk[],
   signal?: AbortSignal,
-): Promise<AIProviderResponse> {
-  const res = await fetch(`${resolveApiBaseUrl()}/api/v1/ai/execute`, {
+): Promise<KnowledgeEnrichmentOutput> {
+  const res = await fetch(`${resolveApiBaseUrl()}/api/v1/knowledge/enrich`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', Accept: 'application/json'},
     body: JSON.stringify({
-      requestId,
+      document,
+      chunks,
       providerId: 'mock',
-      task: 'knowledge-extraction',
-      prompt: `Summarize educational study concepts from "${documentTitle}"`,
-      contextText: excerptText.slice(0, 1200),
-      topicIds: [],
     }),
     signal,
   });
@@ -215,11 +211,15 @@ export async function runMockKnowledgeEnrichment(
     });
   }
 
-  const validated = AIProviderResponseSchema.safeParse(parsedJson.data);
-  if (!validated.success || validated.data.requestId !== requestId) {
+  const validated = KnowledgeEnrichmentOutputSchema.safeParse(parsedJson.data);
+  if (
+    !validated.success ||
+    validated.data.executionMode !== 'mock' ||
+    !validated.data.simulated
+  ) {
     throw new LabApiError({
       code: 'MALFORMED_API_RESPONSE',
-      message: 'Mock enrichment payload failed runtime schema or request correlation check.',
+      message: 'Mock enrichment payload failed runtime schema or mock-mode provenance validation.',
       category: 'provider',
       retryable: false,
     });

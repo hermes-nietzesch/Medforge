@@ -6,7 +6,13 @@
 import {createHash} from 'node:crypto';
 import {detectPotentialPatientIdentifiers} from '@medforge/core';
 import {
+  assertSourceIntegrity,
+  buildEvidencePageFields,
+  computeEvidenceCoverage,
   normalizeConceptKey,
+  resolveSpanPageRange,
+  SourceIntegrityError,
+  validateKnowledgeObject,
   verifyEvidenceReference,
 } from '@medforge/knowledge';
 import {ProviderError} from '@medforge/providers';
@@ -22,6 +28,8 @@ import {
   KnowledgeEnrichmentOutputSchema,
   KnowledgeObject,
   KnowledgeObjectSchema,
+  KnowledgeValidationFinding,
+  KnowledgeValidationResultSchema,
   MedicalConcept,
   MedicalConceptSchema,
   SourceDocument,
@@ -35,21 +43,24 @@ export interface EnrichKnowledgeOptions {
   providerId?: string;
   maxTokens?: number;
   signal?: AbortSignal;
-  customProposalOverride?: AIKnowledgeEnrichmentProposal;
+  onUpstreamSettlement?: (settled: Promise<void>, alreadySettled: boolean) => void;
 }
 
 function stableShortHash(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 12);
 }
 
-function buildSourceExcerptPayload(chunks: readonly DocumentChunk[]): string {
+function buildSourceExcerptPayload(
+  document: SourceDocument,
+  chunks: readonly DocumentChunk[],
+): string {
   const maxChunks = Math.min(chunks.length, 6);
   const selected = chunks.slice(0, maxChunks);
 
   const formatted = selected
     .map(
       (chunk) =>
-        `[chunkId=${chunk.id} page=${chunk.pageStart}-${chunk.pageEnd} span=${chunk.span.startOffset}..${chunk.span.endOffset}]\n${chunk.text}`,
+        `[documentId=${document.id} documentHash=${document.contentHash} chunkId=${chunk.id} pages=${chunk.pageStart}-${chunk.pageEnd} span=${chunk.span.startOffset}..${chunk.span.endOffset}]\n${chunk.text}`,
     )
     .join('\n\n');
 
@@ -74,15 +85,20 @@ function deriveSimulatedProposalFromChunks(
       chunk.text
         .split(/(?<=[.!?])\s+|\n/)
         .map((s) => s.trim())
-        .find((s) => s.length > 0 && !/^#{1,6}\s+/.test(s)) ?? chunk.text.slice(0, 180);
+        .find((s) => s.length > 0 && !/^#{1,6}\s+/.test(s)) ?? chunk.text.slice(0, 180).trim();
 
-    const excerpt = firstSentence.slice(0, Math.min(firstSentence.length, 240));
+    const excerpt = firstSentence.slice(0, Math.min(firstSentence.length, 240)).trim();
     const idxInChunk = chunk.text.indexOf(excerpt);
-    const startOffset = idxInChunk >= 0 ? chunk.span.startOffset + idxInChunk : chunk.span.startOffset;
+    const startOffset =
+      idxInChunk >= 0 ? chunk.span.startOffset + idxInChunk : chunk.span.startOffset;
     const endOffset = startOffset + excerpt.length;
+    const pageRange = resolveSpanPageRange(document.pages, startOffset, endOffset) ?? {
+      pageStart: chunk.pageStart,
+      pageEnd: chunk.pageEnd,
+    };
 
     return {
-      conceptName: chunk.sectionHeading ?? document.metadata.title,
+      conceptName: (chunk.sectionHeading ?? document.metadata.title).slice(0, 80),
       category: 'clinical-presentation' as const,
       claimText: excerpt,
       proposedEvidence: [
@@ -90,7 +106,7 @@ function deriveSimulatedProposalFromChunks(
           documentId: document.id,
           documentHash: document.contentHash,
           chunkId: chunk.id,
-          pageNumber: chunk.pageStart,
+          ...buildEvidencePageFields(pageRange),
           span: {
             startOffset,
             endOffset,
@@ -127,38 +143,41 @@ function deriveSimulatedProposalFromChunks(
             },
           ],
     cautions: [
-      'Optional AI enrichment proposal only. Exact quotation matching does not establish medical correctness.',
+      'Simulated mock enrichment output only. Exact quotation matching does not establish medical correctness.',
     ],
   });
 }
 
-function parseLiveProposalPayload(
-  rawText: string,
-  fallbackSummary: string,
-  document: SourceDocument,
-  chunks: readonly DocumentChunk[],
+function extractValidatedLiveProposal(
+  providerId: string,
+  structuredPayload: Record<string, unknown> | undefined,
 ): AIKnowledgeEnrichmentProposal {
-  const structuredAttempt = AIKnowledgeEnrichmentProposalSchema.safeParse(
-    (() => {
-      try {
-        return JSON.parse(rawText);
-      } catch {
-        return null;
-      }
-    })(),
-  );
-  if (structuredAttempt.success) {
-    return structuredAttempt.data;
+  const candidate =
+    structuredPayload && typeof structuredPayload === 'object'
+      ? (structuredPayload as {proposal?: unknown}).proposal
+      : undefined;
+
+  const validated = AIKnowledgeEnrichmentProposalSchema.safeParse(candidate);
+  if (!validated.success) {
+    throw new ProviderError({
+      code: 'INVALID_KNOWLEDGE_PROPOSAL',
+      message: `Live provider "${providerId}" did not return a valid AIKnowledgeEnrichmentProposal payload.`,
+      category: 'provider',
+      retryable: false,
+      details: {providerId, issueCount: validated.error.issues.length},
+    });
   }
 
-  return deriveSimulatedProposalFromChunks(document, chunks, fallbackSummary);
+  return validated.data;
 }
 
 /**
  * Optional server-side knowledge enrichment routed exclusively through AIOrchestrator.
- * Applies pre-transmission PHI heuristic screening, contains source prompt injection,
- * deterministically verifies every proposed EvidenceReference, and preserves
- * medicallyReviewed=false / clinicallyValidated=false.
+ * Enforces source integrity upfront, screens for PHI heuristics prior to AI execution,
+ * contains source prompt injection, requires strict schema validation on live proposals
+ * (never falling back to simulated content on live failures), verifies every proposed
+ * EvidenceReference accurately across pages, and preserves medicallyReviewed=false /
+ * clinicallyValidated=false.
  */
 export async function enrichKnowledgeWithOrchestrator(
   options: EnrichKnowledgeOptions,
@@ -166,7 +185,25 @@ export async function enrichKnowledgeWithOrchestrator(
   assertKnowledgeServerRuntime('enrichKnowledgeWithOrchestrator');
   const {document, chunks, orchestrator} = options;
 
-  const sourcePayload = buildSourceExcerptPayload(chunks);
+  try {
+    assertSourceIntegrity([document], chunks);
+  } catch (err) {
+    if (err instanceof SourceIntegrityError) {
+      throw new ProviderError({
+        code: 'SOURCE_INTEGRITY_ERROR',
+        message: err.message,
+        category: 'validation',
+        retryable: false,
+        details: {
+          findingCount: err.findings.length,
+          codes: err.findings.slice(0, 5).map((f) => f.code),
+        },
+      });
+    }
+    throw err;
+  }
+
+  const sourcePayload = buildSourceExcerptPayload(document, chunks);
   const phiCheck = detectPotentialPatientIdentifiers(
     `${document.metadata.title}\n${sourcePayload}`,
   );
@@ -186,61 +223,69 @@ export async function enrichKnowledgeWithOrchestrator(
       requestId: `ko-enrich-${stableShortHash(document.contentHash)}-${Date.now()}`,
       providerId: options.providerId,
       task: 'knowledge-extraction',
-      prompt: `Extract source-grounded study concepts and claims from document "${document.metadata.title}" (no clinical advice or fabricated citations).`,
+      prompt: `Extract source-grounded study concepts and claims strictly from document "${document.metadata.title}" (no clinical advice or fabricated citations).`,
       contextText: sourcePayload,
       topicIds: [],
       maxTokens: options.maxTokens ?? 512,
     },
-    {signal: options.signal},
+    {
+      signal: options.signal,
+      onUpstreamSettlement: options.onUpstreamSettlement,
+    },
   );
 
-  const proposal: AIKnowledgeEnrichmentProposal = options.customProposalOverride
-    ? AIKnowledgeEnrichmentProposalSchema.parse(options.customProposalOverride)
-    : aiResponse.executionMode === 'mock'
+  const proposal: AIKnowledgeEnrichmentProposal =
+    aiResponse.executionMode === 'mock'
       ? deriveSimulatedProposalFromChunks(
           document,
           chunks,
           aiResponse.structuredContent.summary,
         )
-      : parseLiveProposalPayload(
-          aiResponse.outputText,
-          aiResponse.structuredContent.summary,
-          document,
-          chunks,
-        );
+      : extractValidatedLiveProposal(aiResponse.providerId, aiResponse.structuredPayload);
 
-  const concepts: MedicalConcept[] = proposal.concepts.map((c) => {
-    const key = normalizeConceptKey(c.canonicalName) || 'concept';
-    return MedicalConceptSchema.parse({
-      id: `concept-${stableShortHash(key)}`,
-      canonicalName: c.canonicalName,
-      normalizedKey: key,
-      aliases: c.aliases,
-      category: c.category,
-      sourceDocumentIds: [document.id],
-      evidenceReferences: [],
-      contentOrigin: aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic',
-    });
-  });
+  const conceptsByKey = new Map<string, MedicalConcept>();
+  for (const c of proposal.concepts) {
+    const key = normalizeConceptKey(c.canonicalName);
+    if (!key || conceptsByKey.has(key)) continue;
+    conceptsByKey.set(
+      key,
+      MedicalConceptSchema.parse({
+        id: `concept-${stableShortHash(key)}`,
+        canonicalName: c.canonicalName,
+        normalizedKey: key,
+        aliases: c.aliases,
+        category: c.category,
+        sourceDocumentIds: [document.id],
+        evidenceReferences: [],
+        contentOrigin: aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic',
+      }),
+    );
+  }
+  const concepts = Array.from(conceptsByKey.values());
 
-  const findings: Array<{
-    severity: 'error' | 'warning';
-    code: string;
-    message: string;
-    claimId?: string;
-    documentId?: string;
-    chunkId?: string;
-  }> = [];
+  const rejectionFindings: KnowledgeValidationFinding[] = [];
+  const claimOrigin = aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic';
 
   const claims: KnowledgeClaim[] = proposal.claims.map((proposed, idx) => {
-    const claimId = `claim-ai-${idx}-${stableShortHash(proposed.claimText)}`;
+    const claimId = `claim-ai-${idx}-${stableShortHash(`${proposed.conceptName}:${proposed.claimText}`)}`;
     const conceptKey = normalizeConceptKey(proposed.conceptName);
-    const matchedConcept = concepts.find((c) => c.normalizedKey === conceptKey) ?? concepts[0];
+    const matchedConcept = conceptKey ? conceptsByKey.get(conceptKey) : undefined;
+
+    if (!matchedConcept) {
+      rejectionFindings.push({
+        severity: 'warning',
+        code: 'UNMATCHED_CLAIM_CONCEPT',
+        message: `Claim "${claimId}" referenced concept "${proposed.conceptName}" which is absent from proposed concepts; left unlinked instead of binding to an unrelated concept.`,
+        claimId,
+      });
+    }
 
     const verifiedRefs = proposed.proposedEvidence.filter((ref) => {
-      const check = verifyEvidenceReference(ref, [document], chunks, claimId);
+      const check = verifyEvidenceReference(ref, [document], chunks, claimId, {
+        skipSourceIntegrityCheck: true,
+      });
       if (!check.verified) {
-        findings.push(...check.findings);
+        rejectionFindings.push(...check.findings);
       }
       return check.verified;
     });
@@ -253,21 +298,12 @@ export async function enrichKnowledgeWithOrchestrator(
           ? ('mismatched' as const)
           : ('unverified' as const);
 
-    if (verificationStatus === 'unverified') {
-      findings.push({
-        severity: 'warning',
-        code: 'UNSUPPORTED_AI_CLAIM',
-        message: `AI-proposed claim "${claimId}" lacked verified source evidence.`,
-        claimId,
-      });
-    }
-
     return KnowledgeClaimSchema.parse({
       id: claimId,
-      conceptId: matchedConcept?.id ?? 'concept-default',
+      ...(matchedConcept ? {conceptId: matchedConcept.id} : {}),
       category: proposed.category,
       claimText: proposed.claimText,
-      contentOrigin: aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic',
+      contentOrigin: claimOrigin,
       evidenceReferences: verifiedRefs,
       evidenceVerificationStatus: verificationStatus,
       schemaValid: true,
@@ -277,11 +313,8 @@ export async function enrichKnowledgeWithOrchestrator(
     });
   });
 
-  const hasVerifiedClaim = claims.some(
-    (claim) =>
-      claim.evidenceVerificationStatus === 'verified-excerpt' &&
-      claim.evidenceReferences.length > 0,
-  );
+  const evidenceCoverage = computeEvidenceCoverage(claims);
+  const hasVerified = evidenceCoverage.verifiedExcerptClaims > 0;
 
   const knowledgeObject: KnowledgeObject = KnowledgeObjectSchema.parse({
     id: `ko-enrich-${document.contentHash.slice(0, 12)}`,
@@ -292,36 +325,44 @@ export async function enrichKnowledgeWithOrchestrator(
     concepts,
     claims,
     sourceDocumentIds: [document.id],
-    contentOrigin: aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic',
+    contentOrigin: claimOrigin,
     validationStatus: 'schema-valid',
     provenance: {
       schemaValid: true,
-      sourceExtracted: hasVerifiedClaim,
+      sourceExtracted: false,
       deterministicallyDerived: false,
       aiGenerated: aiResponse.executionMode === 'live',
-      evidenceSupported: hasVerifiedClaim,
+      allClaimsEvidenceVerified: evidenceCoverage.allClaimsEvidenceVerified,
+      hasVerifiedExcerpts: hasVerified,
+      evidenceCoverage,
       medicallyReviewed: false,
       clinicallyValidated: false,
     },
     metadata: {
       educationalUseOnly: true,
       clinicallyValidated: false,
-      contentOrigin: aiResponse.executionMode === 'live' ? 'ai-generated' : 'synthetic',
+      contentOrigin: claimOrigin,
       disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
     },
   });
 
-  const hasErrors = findings.some((f) => f.severity === 'error');
-  const validation = {
-    valid: !hasErrors,
-    schemaValid: true,
-    evidenceVerified: !hasErrors && hasVerifiedClaim,
-    medicallyValidated: false as const,
-    clinicallyValidated: false as const,
+  const baseValidation = validateKnowledgeObject(knowledgeObject, [document], chunks);
+  const combinedFindings = [...rejectionFindings, ...baseValidation.findings];
+  const hasError = combinedFindings.some((f) => f.severity === 'error');
+  const allVerified = !hasError && baseValidation.allClaimsEvidenceVerified;
+
+  const validation = KnowledgeValidationResultSchema.parse({
+    valid: !hasError,
+    schemaValid: baseValidation.schemaValid,
+    evidenceVerified: allVerified,
+    allClaimsEvidenceVerified: allVerified,
+    evidenceCoverage: baseValidation.evidenceCoverage,
+    medicallyValidated: false,
+    clinicallyValidated: false,
     note:
-      'Optional AI enrichment verified all retained citations against exact document spans. Citation verification never establishes clinical accuracy.',
-    findings,
-  };
+      'Optional AI enrichment verified all retained citations against exact normalized spans and page ranges. AI-generated claims are never labeled source-extracted, and citation verification never establishes logical entailment or clinical accuracy.',
+    findings: combinedFindings,
+  });
 
   return KnowledgeEnrichmentOutputSchema.parse({
     proposal,

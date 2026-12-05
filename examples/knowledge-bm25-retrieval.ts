@@ -3,7 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {ingestTextDocument, retrieveChunks} from '@medforge/knowledge';
+import {
+  ingestTextDocument,
+  retrieveChunks,
+  runSyntheticRetrievalBenchmark,
+} from '@medforge/knowledge';
 
 const biliary = ingestTextDocument({
   rawText:
@@ -24,6 +28,8 @@ const retrieval = retrieveChunks(chunks, docs, {
   limit: 3,
 });
 
+const benchmark = runSyntheticRetrievalBenchmark(3);
+
 console.log(
   JSON.stringify(
     {
@@ -33,6 +39,15 @@ console.log(
       returnedCount: retrieval.returnedCount,
       topMatchTitle: retrieval.matches[0]?.documentTitle,
       topMatchScore: retrieval.matches[0]?.score,
+      syntheticBenchmark: {
+        evaluationScope: benchmark.evaluationScope,
+        k: benchmark.k,
+        queryCount: benchmark.queryCount,
+        datasetSize: benchmark.datasetSize,
+        metrics: benchmark.metrics,
+        knownFailureCaseCount: benchmark.knownFailureCases.length,
+        knownFailureCases: benchmark.knownFailureCases,
+      },
       clinicallyValidated: false,
     },
     null,

@@ -14,11 +14,11 @@ MedForge AI is an open-source, modular, provider-independent medical education i
 On `feat/medical-knowledge-engine` (Sprint 2), MedForge provides:
 
 - Shared runtime contracts (`@medforge/schemas`) and deterministic educational utilities (`@medforge/core`).
-- Offline-first source-grounded knowledge engine (`@medforge/knowledge`): text normalization, source-aware chunking, SHA-256 identity hashing, evidence span verification, lexical BM25 retrieval, and deduplication.
-- Server-only document ingestion & optional enrichment (`@medforge/knowledge-server`): in-memory Plain Text, Markdown, and text-based PDF parsing (`pdfjs-dist`) with `OCR_REQUIRED` scanned-PDF detection, plus optional `AIOrchestrator` enrichment.
+- Offline-first source-grounded knowledge engine (`@medforge/knowledge`): conservative medical text normalization, source-aware chunking with globally unique document-scoped chunk IDs, shared internal source integrity validation (`validateSourceIntegrity`), SHA-256 content + extracted-text identity hashing, multi-page evidence span verification, truthful `evidenceCoverage` reporting, lexical BM25 retrieval (`runSyntheticRetrievalBenchmark`), and deduplication.
+- Server-only document ingestion & optional enrichment (`@medforge/knowledge-server`): isolated `node:worker_threads` text-based PDF parsing (`pdfjs-dist@6.5.438`) with V8 heap `resourceLimits`, hard `worker.terminate()` timeouts/cancellation, bounded extraction concurrency, Unicode-aware scanned-PDF detection, plus optional task-specific `AIKnowledgeEnrichmentProposal` enrichment through `AIOrchestrator` (never falling back to simulated output on malformed live responses).
 - Credential-free provider abstractions & deterministic `MockAIProvider` (`@medforge/providers`) alongside server-only `AnthropicProvider`, `GeminiProvider`, and `OpenAIProvider` (`@medforge/providers-server`).
-- Stateless HTTP endpoints (`@medforge/api`) covering AI orchestration and knowledge ingestion/retrieval/validation.
-- A modular React reference frontend (`@medforge/web`) connecting both **AI Mentor** and **AI Lab** intentionally to backend APIs with zero automatic transmission.
+- Stateless HTTP endpoints (`@medforge/api`) covering `/api/v1/ai/execute` and `/api/v1/knowledge/{ingest,retrieve,validate,enrich}` restricted to local-development or authenticated production deployments.
+- A modular React reference frontend (`@medforge/web`) connecting both **AI Mentor** and **AI Lab** intentionally to dedicated backend APIs (mock-only in browser) with zero automatic transmission.
 
 ## Current Development Status
 
@@ -52,11 +52,11 @@ Medforge/
 
 ### Currently Implemented (`feat/medical-knowledge-engine`)
 
-- **Runtime Contracts (`@medforge/schemas`):** Core educational & AI provider contracts plus 14 Sprint 2 knowledge contracts (`SourceDocument`, `DocumentChunk`, `EvidenceReference`, `KnowledgeObject`, `RetrievalResult`, `IngestionResult`, `KnowledgeValidationResult`, etc.).
-- **Deterministic Knowledge Engine (`@medforge/knowledge`):** Reproducible Unicode/text normalization, exact-offset chunking, offline BM25 retrieval, deterministic knowledge object assembly, verbatim evidence verification, and hash/concept deduplication.
-- **Server-Only Document Parsing (`@medforge/knowledge-server`):** In-memory Plain Text, Markdown, and text PDF (`pdfjs-dist`) ingestion with content-signature checks, resource/timeout limits, `OCR_REQUIRED` scanned-PDF detection, and optional `AIOrchestrator` enrichment.
-- **Backend API (`@medforge/api`):** `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, plus stateless `/api/v1/knowledge/ingest`, `/retrieve`, and `/validate`.
-- **Frontend Reference (`@medforge/web`):** AI Mentor (mock-only in browser) and AI Lab (intentional upload, preview, chunk/provenance view, BM25 search, optional mock enrichment) guarded against server/PDF imports.
+- **Runtime Contracts (`@medforge/schemas`):** Core educational & AI provider contracts plus 15 Sprint 2 knowledge contracts (`SourceDocument` with `contentHash` + `extractedTextHash`, `DocumentChunk`, `EvidenceReference` with single/multi-page attribution, `EvidenceCoverage`, `KnowledgeObject`, `RetrievalResult`, `IngestionResult`, `KnowledgeValidationResult`, `AIKnowledgeEnrichmentProposal`, `KnowledgeEnrichmentOutput`, etc.).
+- **Deterministic Knowledge Engine (`@medforge/knowledge`):** Conservative normalization (hyphen-preserving by default), document-scoped unique chunk IDs, `validateSourceIntegrity` pre-checks, offline BM25 retrieval + synthetic retrieval benchmark (`runSyntheticRetrievalBenchmark`), accurate page-range verification, and truthful `evidenceCoverage` reporting.
+- **Server-Only Document Parsing (`@medforge/knowledge-server`):** Isolated `node:worker_threads` PDF parsing (`pdfjs-dist@6.5.438`) with content-signature checks, heap/timeout/char/concurrency limits, Unicode scanned-PDF heuristics, and strict task-specific `AIOrchestrator` enrichment (`INVALID_KNOWLEDGE_PROPOSAL` on malformed live output).
+- **Backend API (`@medforge/api`):** `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, plus `/api/v1/knowledge/ingest`, `/retrieve`, `/validate`, and `/enrich`.
+- **Frontend Reference (`@medforge/web`):** AI Mentor (mock-only in browser) and AI Lab (intentional upload, preview, coverage badges, chunk/page-range provenance view, BM25 search, dedicated `/api/v1/knowledge/enrich` mock enrichment, cancel/stale-result protection) guarded against server/PDF imports.
 
 ### Planned Features (Not Yet Implemented)
 
@@ -88,11 +88,11 @@ No `.env` file or API key is required for mock execution, builds, tests, or offl
 | --- | --- |
 | `npm run dev` / `npm run dev:web` | Start `@medforge/web` Vite dev server on port `3000` |
 | `npm run dev:api` | Start `@medforge/api` Hono server on `127.0.0.1:3001` |
-| `npm run build:packages` | Build all four reusable packages in dependency order |
+| `npm run build:packages` | Build all six reusable packages in dependency order |
 | `npm run build` | Build all packages, `@medforge/api`, and `@medforge/web` |
-| `npm run typecheck` | Run TypeScript type checking across all 6 workspaces |
+| `npm run typecheck` | Run TypeScript type checking across all 8 workspaces |
 | `npm test` | Run all unit, boundary, example, and API integration tests |
-| `npm run examples` | Build packages and execute all 5 offline examples |
+| `npm run examples` | Build packages and execute all 12 offline examples |
 | `npm run clean` | Remove build outputs across root and workspaces |
 
 ## Documentation

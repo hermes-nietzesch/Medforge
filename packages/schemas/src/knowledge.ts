@@ -102,6 +102,7 @@ export const ExtractedPageSchema = z
 export const SourceDocumentSchema = z.object({
   id: StableIdSchema,
   contentHash: Sha256HashSchema,
+  extractedTextHash: Sha256HashSchema,
   metadata: DocumentMetadataSchema,
   rawText: z.string(),
   normalizedText: z.string().min(1),
@@ -135,14 +136,48 @@ export const DocumentChunkSchema = z
     }
   });
 
-export const EvidenceReferenceSchema = z.object({
-  documentId: StableIdSchema,
-  documentHash: Sha256HashSchema.optional(),
-  chunkId: StableIdSchema,
-  pageNumber: z.number().int().positive().optional(),
-  span: TextSpanSchema,
-  excerpt: z.string().trim().min(1),
-});
+export const EvidenceReferenceSchema = z
+  .object({
+    documentId: StableIdSchema,
+    documentHash: Sha256HashSchema.optional(),
+    chunkId: StableIdSchema,
+    pageNumber: z.number().int().positive().optional(),
+    pageStart: z.number().int().positive().optional(),
+    pageEnd: z.number().int().positive().optional(),
+    span: TextSpanSchema,
+    excerpt: z.string().trim().min(1),
+  })
+  .superRefine((ref, ctx) => {
+    const hasStart = ref.pageStart !== undefined;
+    const hasEnd = ref.pageEnd !== undefined;
+    if (hasStart !== hasEnd) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'EvidenceReference pageStart and pageEnd must both be provided or both omitted',
+        path: hasStart ? ['pageEnd'] : ['pageStart'],
+      });
+      return;
+    }
+    if (ref.pageStart !== undefined && ref.pageEnd !== undefined) {
+      if (ref.pageEnd < ref.pageStart) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'EvidenceReference pageEnd cannot precede pageStart',
+          path: ['pageEnd'],
+        });
+      }
+      if (ref.pageNumber !== undefined) {
+        if (ref.pageStart !== ref.pageEnd || ref.pageNumber !== ref.pageStart) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'EvidenceReference pageNumber can only be set when pageStart equals pageEnd (use pageStart/pageEnd for multi-page spans)',
+            path: ['pageNumber'],
+          });
+        }
+      }
+    }
+  });
 
 export const MedicalConceptSchema = z.object({
   id: StableIdSchema,
@@ -158,7 +193,7 @@ export const MedicalConceptSchema = z.object({
 export const KnowledgeClaimSchema = z
   .object({
     id: StableIdSchema,
-    conceptId: StableIdSchema,
+    conceptId: StableIdSchema.optional(),
     category: KnowledgeCategorySchema,
     claimText: z.string().trim().min(1),
     contentOrigin: KnowledgeContentOriginSchema,
@@ -182,12 +217,25 @@ export const KnowledgeClaimSchema = z
     }
   });
 
+export const EvidenceCoverageSchema = z.object({
+  totalClaims: z.number().int().nonnegative(),
+  verifiedExcerptClaims: z.number().int().nonnegative(),
+  unsupportedClaims: z.number().int().nonnegative(),
+  mismatchedClaims: z.number().int().nonnegative(),
+  missingSourceClaims: z.number().int().nonnegative(),
+  coveragePercent: z.number().min(0).max(100),
+  allClaimsEvidenceVerified: z.boolean(),
+  coverageStatus: z.enum(['complete', 'partial', 'none']),
+});
+
 export const KnowledgeObjectProvenanceSchema = z.object({
   schemaValid: z.boolean(),
   sourceExtracted: z.boolean(),
   deterministicallyDerived: z.boolean(),
   aiGenerated: z.boolean(),
-  evidenceSupported: z.boolean(),
+  allClaimsEvidenceVerified: z.boolean(),
+  hasVerifiedExcerpts: z.boolean(),
+  evidenceCoverage: EvidenceCoverageSchema,
   medicallyReviewed: z.literal(false),
   clinicallyValidated: z.literal(false),
 });
@@ -208,20 +256,63 @@ export const KnowledgeObjectSchema = z
     metadata: EducationalMetadataSchema,
   })
   .superRefine((obj, ctx) => {
-    if (obj.provenance.evidenceSupported) {
-      const hasVerifiedClaim = obj.claims.some(
-        (claim) =>
-          claim.evidenceVerificationStatus === 'verified-excerpt' &&
-          claim.evidenceReferences.length > 0,
-      );
-      if (!hasVerifiedClaim) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message:
-            'provenance.evidenceSupported cannot be true without at least one verified-excerpt claim',
-          path: ['provenance', 'evidenceSupported'],
-        });
-      }
+    const verifiedClaimsCount = obj.claims.filter(
+      (claim) =>
+        claim.evidenceVerificationStatus === 'verified-excerpt' &&
+        claim.evidenceReferences.length > 0,
+    ).length;
+    const expectedHasVerified = verifiedClaimsCount > 0;
+    const expectedAllVerified =
+      obj.claims.length > 0 && verifiedClaimsCount === obj.claims.length;
+
+    if (obj.provenance.allClaimsEvidenceVerified !== expectedAllVerified) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'provenance.allClaimsEvidenceVerified must be true if and only if every claim has verified-excerpt status with supporting EvidenceReferences',
+        path: ['provenance', 'allClaimsEvidenceVerified'],
+      });
+    }
+
+    if (obj.provenance.hasVerifiedExcerpts !== expectedHasVerified) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'provenance.hasVerifiedExcerpts must reflect whether at least one claim has a verified-excerpt EvidenceReference',
+        path: ['provenance', 'hasVerifiedExcerpts'],
+      });
+    }
+
+    if (
+      (obj.contentOrigin === 'ai-generated' || obj.contentOrigin === 'synthetic') &&
+      obj.provenance.sourceExtracted
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'AI-generated or synthetic KnowledgeObjects cannot mark provenance.sourceExtracted as true',
+        path: ['provenance', 'sourceExtracted'],
+      });
+    }
+
+    if (obj.provenance.evidenceCoverage.totalClaims !== obj.claims.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'provenance.evidenceCoverage.totalClaims must equal claims.length',
+        path: ['provenance', 'evidenceCoverage', 'totalClaims'],
+      });
+    }
+
+    if (
+      obj.provenance.evidenceCoverage.allClaimsEvidenceVerified !==
+      obj.provenance.allClaimsEvidenceVerified
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'provenance.evidenceCoverage.allClaimsEvidenceVerified must match provenance.allClaimsEvidenceVerified',
+        path: ['provenance', 'evidenceCoverage', 'allClaimsEvidenceVerified'],
+      });
     }
   });
 
@@ -288,7 +379,13 @@ export const KnowledgeValidationFindingSchema = z.object({
 export const KnowledgeValidationResultSchema = z.object({
   valid: z.boolean(),
   schemaValid: z.boolean(),
+  /**
+   * True only when `valid` is true AND every claim passes exact excerpt verification
+   * (`allClaimsEvidenceVerified === true`). Never true for partial coverage.
+   */
   evidenceVerified: z.boolean(),
+  allClaimsEvidenceVerified: z.boolean(),
+  evidenceCoverage: EvidenceCoverageSchema,
   medicallyValidated: z.literal(false),
   clinicallyValidated: z.literal(false),
   note: z.string().trim().min(1),
@@ -346,6 +443,7 @@ export type DocumentChunk = z.infer<typeof DocumentChunkSchema>;
 export type EvidenceReference = z.infer<typeof EvidenceReferenceSchema>;
 export type MedicalConcept = z.infer<typeof MedicalConceptSchema>;
 export type KnowledgeClaim = z.infer<typeof KnowledgeClaimSchema>;
+export type EvidenceCoverage = z.infer<typeof EvidenceCoverageSchema>;
 export type KnowledgeObjectProvenance = z.infer<typeof KnowledgeObjectProvenanceSchema>;
 export type KnowledgeObject = z.infer<typeof KnowledgeObjectSchema>;
 export type KnowledgeCollection = z.infer<typeof KnowledgeCollectionSchema>;
