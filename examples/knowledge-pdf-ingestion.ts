@@ -24,6 +24,7 @@ console.log(
     {
       example: 'knowledge-pdf-ingestion',
       status: result.status,
+      code: result.code,
       pageCount: result.document?.metadata.pageCount,
       chunkCount: result.chunks.length,
       chunkPages: result.chunks.map((c) => ({id: c.id, pageStart: c.pageStart, pageEnd: c.pageEnd})),

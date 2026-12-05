@@ -175,6 +175,7 @@ async function runPdfExtractionWorker(params: {
 
   const transferredCopy = new Uint8Array(params.buffer);
   const worker = new Worker(params.workerUrl, {
+    execArgv: [],
     workerData: {
       data: transferredCopy,
       maxPages: params.limits.maxPages,
