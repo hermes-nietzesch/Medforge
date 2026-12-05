@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {ProviderError} from '@medforge/providers';
@@ -14,6 +15,10 @@ import {
   OpenAIProvider,
   parseRetryAfterSeconds,
 } from './index.js';
+
+function createEphemeralTestKey(): string {
+  return randomBytes(24).toString('hex');
+}
 
 const validJsonOutput = JSON.stringify({
   summary: 'Calot triangle is bounded by cystic duct, common hepatic duct, and liver.',
@@ -120,7 +125,7 @@ describe('@medforge/providers-server adapters', () => {
   });
 
   it('sanitizes authentication, rate-limit, and unavailability errors without leaking SDK internals', async () => {
-    const secretLikeToken = 'sk-test-should-never-appear-in-error';
+    const secretLikeToken = createEphemeralTestKey();
     const authFailProvider = new AnthropicProvider({
       model: 'claude-sonnet-4-5',
       client: {
@@ -263,17 +268,17 @@ describe('@medforge/providers-server adapters', () => {
   it('disables implicit SDK retries across all three adapters and enforces optional parameter compatibility', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
-      // Constructing providers with placeholder credentials performs zero network requests
+      // Constructing providers with ephemeral test keys performs zero network requests
       const realAnthropic = new AnthropicProvider({
-        apiKey: 'placeholder-only-no-network',
+        apiKey: createEphemeralTestKey(),
         model: 'claude-sonnet-4-5',
       });
       const realGemini = new GeminiProvider({
-        apiKey: 'placeholder-only-no-network',
+        apiKey: createEphemeralTestKey(),
         model: 'gemini-2.5-flash',
       });
       const realOpenAI = new OpenAIProvider({
-        apiKey: 'placeholder-only-no-network',
+        apiKey: createEphemeralTestKey(),
         model: 'gpt-4.1-mini',
       });
       expect(realAnthropic.identity.id).toBe('anthropic');

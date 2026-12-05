@@ -3,9 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {randomBytes} from 'node:crypto';
 import {AIProviderResponseSchema, StructuredErrorSchema} from '@medforge/schemas';
 import {describe, expect, it, vi} from 'vitest';
 import {createApp, InMemoryRateLimiter, loadServerConfig} from './index.js';
+
+function createEphemeralTestToken(): string {
+  return randomBytes(24).toString('hex');
+}
 
 const validLiveJson = JSON.stringify({
   summary: 'Mocked live educational output.',
@@ -35,7 +40,7 @@ describe('@medforge/api integration tests', () => {
   it('returns accurate capabilities and safe provider metadata without secrets', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
-      const secretKey = 'sk-secret-key-must-never-appear';
+      const secretKey = createEphemeralTestToken();
       const app = createApp(
         loadServerConfig({
           NODE_ENV: 'test',
@@ -129,7 +134,7 @@ describe('@medforge/api integration tests', () => {
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
-        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_API_KEY: createEphemeralTestToken(),
         OPENAI_MODEL: 'gpt-4.1-mini',
       }),
       {
@@ -150,12 +155,14 @@ describe('@medforge/api integration tests', () => {
     });
     expect(noAuthRes.status).toBe(403);
 
+    const configuredAuthToken = createEphemeralTestToken();
+    const wrongAuthToken = createEphemeralTestToken();
     const authApp = createApp(
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
-        AI_API_AUTH_TOKEN: 'super-secret-dev-auth-token-1234',
-        OPENAI_API_KEY: 'placeholder-key',
+        AI_API_AUTH_TOKEN: configuredAuthToken,
+        OPENAI_API_KEY: createEphemeralTestToken(),
         OPENAI_MODEL: 'gpt-4.1-mini',
       }),
       {
@@ -169,7 +176,7 @@ describe('@medforge/api integration tests', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer wrong-token',
+        Authorization: `Bearer ${wrongAuthToken}`,
       },
       body: JSON.stringify({
         requestId: 'api-live-unauth',
@@ -237,7 +244,8 @@ describe('@medforge/api integration tests', () => {
   });
 
   it('clamps client maxTokens to server ceiling and sanitizes provider errors', async () => {
-    const secret = 'sk-ant-do-not-expose-this-secret';
+    const secret = createEphemeralTestToken();
+    const authToken = createEphemeralTestToken();
     const createMock = vi.fn().mockResolvedValueOnce({
       content: [{type: 'text', text: validLiveJson}],
       usage: {input_tokens: 15, output_tokens: 25},
@@ -251,7 +259,7 @@ describe('@medforge/api integration tests', () => {
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
-        AI_API_AUTH_TOKEN: 'dev-auth-token-1234567890',
+        AI_API_AUTH_TOKEN: authToken,
         ANTHROPIC_API_KEY: secret,
         ANTHROPIC_MODEL: 'claude-sonnet-4-5',
         AI_MAX_OUTPUT_TOKENS: '300',
@@ -277,7 +285,7 @@ describe('@medforge/api integration tests', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer dev-auth-token-1234567890',
+        Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify({
         requestId: 'clamp-1',
@@ -294,7 +302,7 @@ describe('@medforge/api integration tests', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer dev-auth-token-1234567890',
+        Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify({
         requestId: 'sanitized-err-1',
@@ -344,12 +352,13 @@ describe('@medforge/api integration tests', () => {
       releaseFirst = () => resolve({output_text: validLiveJson});
     });
 
+    const concAuthToken = createEphemeralTestToken();
     const concApp = createApp(
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
-        AI_API_AUTH_TOKEN: 'concurrency-auth-token-1234',
-        OPENAI_API_KEY: 'placeholder-key',
+        AI_API_AUTH_TOKEN: concAuthToken,
+        OPENAI_API_KEY: createEphemeralTestToken(),
         OPENAI_MODEL: 'gpt-4.1-mini',
         AI_MAX_CONCURRENT_LIVE_REQUESTS: '1',
       }),
@@ -368,7 +377,7 @@ describe('@medforge/api integration tests', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer concurrency-auth-token-1234',
+        Authorization: `Bearer ${concAuthToken}`,
       },
       body: JSON.stringify({
         requestId: 'conc-1',
@@ -384,7 +393,7 @@ describe('@medforge/api integration tests', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer concurrency-auth-token-1234',
+        Authorization: `Bearer ${concAuthToken}`,
       },
       body: JSON.stringify({
         requestId: 'conc-2',
@@ -432,14 +441,15 @@ describe('@medforge/api integration tests', () => {
 
   it('canonicalizes authenticated rate-limit buckets, prevents arbitrary Authorization bucket spoofing, enforces global cap, and prunes expired buckets', async () => {
     // 1. Equivalent Bearer header formatting shares the exact same bucket
-    const token = 'canonical-token-value-123456';
+    const token = createEphemeralTestToken();
+    const providerKey = createEphemeralTestToken();
     let currentTime = 1_000_000;
     const authApp = createApp(
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
         AI_API_AUTH_TOKEN: token,
-        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_API_KEY: providerKey,
         OPENAI_MODEL: 'gpt-4.1-mini',
         AI_RATE_LIMIT_MAX_REQUESTS: '2',
         AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '10',
@@ -497,17 +507,17 @@ describe('@medforge/api integration tests', () => {
     );
     const m1 = await mockApp.request('/api/v1/ai/execute', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-1'},
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${createEphemeralTestToken()}`},
       body: JSON.stringify({requestId: 'm-1', task: 'mentor-guidance', prompt: 'Topic 1'}),
     });
     const m2 = await mockApp.request('/api/v1/ai/execute', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-2'},
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${createEphemeralTestToken()}`},
       body: JSON.stringify({requestId: 'm-2', task: 'mentor-guidance', prompt: 'Topic 2'}),
     });
     const m3 = await mockApp.request('/api/v1/ai/execute', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-3'},
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${createEphemeralTestToken()}`},
       body: JSON.stringify({requestId: 'm-3', task: 'mentor-guidance', prompt: 'Topic 3'}),
     });
     expect(m1.status).toBe(200);
@@ -520,7 +530,7 @@ describe('@medforge/api integration tests', () => {
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
         AI_API_AUTH_TOKEN: token,
-        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_API_KEY: providerKey,
         OPENAI_MODEL: 'gpt-4.1-mini',
         AI_RATE_LIMIT_MAX_REQUESTS: '5',
         AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '2',
@@ -643,13 +653,15 @@ describe('@medforge/api integration tests', () => {
 
     let resolveHung!: (value: {output_text: string}) => void;
     let callCount = 0;
+    const authToken = createEphemeralTestToken();
+    const providerKey = createEphemeralTestToken();
 
     const app = createApp(
       loadServerConfig({
         NODE_ENV: 'test',
         ENABLE_LIVE_AI: 'true',
-        AI_API_AUTH_TOKEN: 'noncoop-conc-token-1234',
-        OPENAI_API_KEY: 'placeholder-key',
+        AI_API_AUTH_TOKEN: authToken,
+        OPENAI_API_KEY: providerKey,
         OPENAI_MODEL: 'gpt-4.1-mini',
         AI_REQUEST_TIMEOUT_MS: '1000',
         AI_MAX_CONCURRENT_LIVE_REQUESTS: '1',
@@ -680,7 +692,7 @@ describe('@medforge/api integration tests', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer noncoop-conc-token-1234',
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           requestId: 'noncoop-api-1',
@@ -698,7 +710,7 @@ describe('@medforge/api integration tests', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer noncoop-conc-token-1234',
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           requestId: 'noncoop-api-2',
@@ -717,7 +729,7 @@ describe('@medforge/api integration tests', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer noncoop-conc-token-1234',
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           requestId: 'noncoop-api-3',

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {randomBytes} from 'node:crypto';
 import {ProviderError} from '@medforge/providers';
 import {describe, expect, it, vi} from 'vitest';
 import {
@@ -11,6 +12,10 @@ import {
   describeProviderAvailability,
   loadProviderConfig,
 } from './index.js';
+
+function createEphemeralTestKey(): string {
+  return randomBytes(24).toString('hex');
+}
 
 const validJsonOutput = JSON.stringify({
   summary: 'Structured educational study plan generated via mocked live adapter.',
@@ -64,7 +69,7 @@ describe('@medforge/providers-server orchestrator & factory', () => {
     const config = loadProviderConfig({
       AI_PROVIDER: 'openai',
       ENABLE_LIVE_AI: 'true',
-      OPENAI_API_KEY: 'test-placeholder-only',
+      OPENAI_API_KEY: createEphemeralTestKey(),
       OPENAI_MODEL: 'gpt-4.1-mini',
       AI_MAX_RETRIES: '2',
     });
@@ -125,7 +130,7 @@ describe('@medforge/providers-server orchestrator & factory', () => {
     const config = loadProviderConfig({
       AI_PROVIDER: 'gemini',
       ENABLE_LIVE_AI: 'true',
-      GOOGLE_API_KEY: 'test-placeholder-only',
+      GOOGLE_API_KEY: createEphemeralTestKey(),
       GOOGLE_MODEL: 'gemini-2.5-flash',
       AI_REQUEST_TIMEOUT_MS: '1000',
       AI_MAX_RETRIES: '0',
@@ -240,7 +245,7 @@ describe('@medforge/providers-server orchestrator & factory', () => {
     const config = loadProviderConfig({
       AI_PROVIDER: 'openai',
       ENABLE_LIVE_AI: 'true',
-      OPENAI_API_KEY: 'test-placeholder-only',
+      OPENAI_API_KEY: createEphemeralTestKey(),
       OPENAI_MODEL: 'gpt-4.1-mini',
       AI_REQUEST_TIMEOUT_MS: '1000',
     });
@@ -341,7 +346,7 @@ describe('@medforge/providers-server orchestrator & factory', () => {
     const defaultCfg = loadProviderConfig({
       AI_PROVIDER: 'openai',
       ENABLE_LIVE_AI: 'true',
-      OPENAI_API_KEY: 'test-placeholder-only',
+      OPENAI_API_KEY: createEphemeralTestKey(),
       OPENAI_MODEL: 'gpt-4.1-mini',
     });
     expect(defaultCfg.maxRetries).toBe(0);
@@ -369,7 +374,7 @@ describe('@medforge/providers-server orchestrator & factory', () => {
     const retryCfg = loadProviderConfig({
       AI_PROVIDER: 'openai',
       ENABLE_LIVE_AI: 'true',
-      OPENAI_API_KEY: 'test-placeholder-only',
+      OPENAI_API_KEY: createEphemeralTestKey(),
       OPENAI_MODEL: 'gpt-4.1-mini',
       AI_REQUEST_TIMEOUT_MS: '1500',
       AI_MAX_RETRIES: '2',
