@@ -1,25 +1,18 @@
-# Licensing Audit & Proposed Repository License
+# Licensing Audit & Approval Record
 
-> **Status:** Proposal pending maintainer approval. Per Sprint 0.1 scope, no repository-wide `LICENSE` file or `package.json` `"license"` field has been applied yet.
-
----
-
-## 1. Existing Licensing Signals in the Repository
-
-- **`src/App.tsx` (lines 1–4):** Contains the SPDX license header:
-  ```ts
-  /**
-   * @license
-   * SPDX-License-Identifier: Apache-2.0
-   */
-  ```
-- **Repository Root:** No `LICENSE` or `LICENSE.md` file exists on `main` (`0f2369d`).
-- **GitHub Metadata:** GitHub API reports `license: null`.
-- **`package.json`:** Previously omitted a `"license"` field (`"private": true`).
+> **Status: Approved & Applied** — The maintainer explicitly approved **Apache License 2.0 (`SPDX: Apache-2.0`)** during Sprint 0.1 Closeout. Root `LICENSE`, `package.json` `"license": "Apache-2.0"`, and standardized SPDX headers across original source files are now applied on `feat/open-source-foundation`.
 
 ---
 
-## 2. Third-Party Dependency License Audit
+## 1. Repository Licensing Summary
+
+- **Repository License:** Official, unmodified **Apache License 2.0** text in [LICENSE](../LICENSE).
+- **Package Manifest:** `"license": "Apache-2.0"` recorded in [package.json](../package.json) and synchronized in [package-lock.json](../package-lock.json).
+- **SPDX Source Headers:** `SPDX-License-Identifier: Apache-2.0` applied consistently across `src/App.tsx`, `src/main.tsx`, `src/types.ts`, `src/index.css`, `src/App.test.tsx`, `src/security.test.ts`, `src/test/setup.ts`, `vite.config.ts`, and `vitest.config.ts`.
+
+---
+
+## 2. Direct Dependency License Audit
 
 Verified directly against installed `node_modules/*/package.json` manifests after `npm ci`:
 
@@ -50,29 +43,28 @@ Verified directly against installed `node_modules/*/package.json` manifests afte
 | `vite` | `6.4.6` | `MIT` | Compatible (permissive) |
 | `vitest` | `3.2.7` | `MIT` | Compatible (permissive) |
 
-All direct runtime and development dependencies use permissive licenses (`MIT`, `ISC`, or `Apache-2.0`) with no copyleft obligations or conflicts. Standard attribution/notice preservation obligations apply when redistributing bundled third-party code (`dist/`).
+---
+
+## 3. Full Transitive Dependency License Summary (`package-lock.json`)
+
+Audited across all 261 locked packages in `package-lock.json`:
+
+| License | Package Count | Scope | Notes |
+| --- | --- | --- | --- |
+| `MIT` | 225 | Runtime & Dev | Permissive, compatible with Apache-2.0 |
+| `MPL-2.0` | 12 | Dev/Build only | `lightningcss` (`1.33.0`) and its platform binaries (`@tailwindcss/vite` build toolchain). File-level weak copyleft; not bundled into client `dist/` output. |
+| `ISC` | 9 | Runtime & Dev | Permissive, compatible with Apache-2.0 |
+| `Apache-2.0` | 6 | Dev | Identical license |
+| `0BSD` | 2 | Dev | Permissive, compatible with Apache-2.0 |
+| `BSD-2-Clause` | 2 | Dev | Permissive, compatible with Apache-2.0 |
+| `BSD-3-Clause` | 2 | Dev | Permissive, compatible with Apache-2.0 |
+| `BlueOak-1.0.0` | 1 | Dev | Permissive, compatible with Apache-2.0 |
+| `CC-BY-4.0` | 1 | Dev/Build only | `caniuse-lite` (`1.0.30001830`, browser-support metadata used at build time; not bundled into client `dist/`). |
+| `MIT-0` | 1 | Dev | `@csstools/color-helpers` (`5.1.0`, permissive) |
 
 ---
 
-## 3. Proposed Repository License: Apache License 2.0 (`Apache-2.0`)
+## 4. Unresolved Third-Party Obligations & Follow-Up Recommendations
 
-**Recommendation:** Adopt **Apache License 2.0** repository-wide.
-
-### Rationale
-
-1. **Consistency with Existing Code:** `src/App.tsx` already declares `SPDX-License-Identifier: Apache-2.0`. Adopting Apache-2.0 avoids relicensing existing code or introducing mixed-license friction.
-2. **Patent Grant & Enterprise/Academic Adoption:** Apache-2.0 provides an explicit patent license and defensive termination clause, making it suitable for universities, teaching hospitals, and open-source contributors.
-3. **Permissive & Ecosystem-Aligned:** Compatible with `MIT` and `ISC` dependencies while allowing both open-source and downstream institutional extensions, subject to notice and disclaimer preservation.
-4. **Warranty & Liability Disclaimer:** Includes strong standard warranty/liability disclaimers (which complement—though do not replace—our explicit medical-education disclaimer).
-
----
-
-## 4. Actions Pending Maintainer Approval
-
-Once the maintainer confirms `Apache-2.0` (or selects an alternative such as `MIT`), the following changes should be applied in a follow-up commit:
-
-1. Add the full standard `LICENSE` text at the repository root.
-2. Add `"license": "Apache-2.0"` to `package.json`.
-3. Add consistent `SPDX-License-Identifier: Apache-2.0` headers (or document repository-wide license coverage) across source files.
-4. Update the "Licensing Status" section of `README.md`.
-5. Optionally add a `THIRD_PARTY_NOTICES.md` / automated license-check step if distributing compiled release artifacts.
+1. **External placeholder avatar (`src/App.tsx`):** `TopBar` references `https://picsum.photos/seed/doctor/200/200` as a placeholder avatar image. Although not a bundled npm dependency, external image URLs introduce third-party hosting and attribution considerations; replace this with a locally owned SVG/avatar asset in Sprint 0.2.
+2. **Redistribution of compiled bundles (`dist/`):** All runtime dependencies bundled into `dist/` (`react`, `react-dom`, `motion`, `lucide-react`) are `MIT` or `ISC`. Standard copyright and license notice preservation applies when distributing compiled release artifacts (e.g., generating a `THIRD_PARTY_NOTICES.md` file if binary/hosted distribution packages are published in future sprints).
