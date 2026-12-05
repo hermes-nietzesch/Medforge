@@ -31,7 +31,9 @@ const RawServerEnvSchema = z.object({
   AI_ALLOWED_TASKS: z.string().optional(),
   AI_MAX_REQUEST_BODY_BYTES: z.coerce.number().int().min(1024).max(131072).default(32768),
   AI_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).max(1000).default(20),
+  AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).max(5000).optional(),
   AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  AI_RATE_LIMIT_MAX_BUCKETS: z.coerce.number().int().min(4).max(4096).default(256),
   AI_MAX_CONCURRENT_LIVE_REQUESTS: z.coerce.number().int().min(1).max(20).default(2),
 });
 
@@ -44,7 +46,9 @@ export interface ServerConfig {
   allowedTasks: AIProviderTask[];
   maxRequestBodyBytes: number;
   rateLimitMaxRequests: number;
+  globalRateLimitMaxRequests: number;
   rateLimitWindowMs: number;
+  rateLimitMaxBuckets: number;
   maxConcurrentLiveRequests: number;
 }
 
@@ -62,7 +66,9 @@ export function loadServerConfig(
     AI_ALLOWED_TASKS: env.AI_ALLOWED_TASKS,
     AI_MAX_REQUEST_BODY_BYTES: env.AI_MAX_REQUEST_BODY_BYTES || undefined,
     AI_RATE_LIMIT_MAX_REQUESTS: env.AI_RATE_LIMIT_MAX_REQUESTS || undefined,
+    AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: env.AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS || undefined,
     AI_RATE_LIMIT_WINDOW_MS: env.AI_RATE_LIMIT_WINDOW_MS || undefined,
+    AI_RATE_LIMIT_MAX_BUCKETS: env.AI_RATE_LIMIT_MAX_BUCKETS || undefined,
     AI_MAX_CONCURRENT_LIVE_REQUESTS: env.AI_MAX_CONCURRENT_LIVE_REQUESTS || undefined,
   });
 
@@ -109,6 +115,9 @@ export function loadServerConfig(
   }
 
   const providerConfig = loadProviderConfig(env);
+  const globalRateLimitMaxRequests =
+    parsed.data.AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS ??
+    Math.max(parsed.data.AI_RATE_LIMIT_MAX_REQUESTS * 3, 60);
 
   return {
     port: parsed.data.PORT,
@@ -119,7 +128,9 @@ export function loadServerConfig(
     allowedTasks,
     maxRequestBodyBytes: parsed.data.AI_MAX_REQUEST_BODY_BYTES,
     rateLimitMaxRequests: parsed.data.AI_RATE_LIMIT_MAX_REQUESTS,
+    globalRateLimitMaxRequests,
     rateLimitWindowMs: parsed.data.AI_RATE_LIMIT_WINDOW_MS,
+    rateLimitMaxBuckets: parsed.data.AI_RATE_LIMIT_MAX_BUCKETS,
     maxConcurrentLiveRequests: parsed.data.AI_MAX_CONCURRENT_LIVE_REQUESTS,
   };
 }

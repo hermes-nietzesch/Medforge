@@ -9,5 +9,8 @@ export {
   ConcurrencyLimiter,
   InMemoryRateLimiter,
   deriveRateLimitBucketKey,
+  extractCanonicalBearerToken,
+  isSupportedJsonContentType,
+  readBoundedJsonBody,
   verifyBearerToken,
 } from './guards.js';

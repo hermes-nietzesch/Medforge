@@ -21,13 +21,17 @@ import {loadServerConfig, ServerConfig} from './config.js';
 import {
   ConcurrencyLimiter,
   deriveRateLimitBucketKey,
+  extractCanonicalBearerToken,
   InMemoryRateLimiter,
+  isSupportedJsonContentType,
+  readBoundedJsonBody,
   verifyBearerToken,
 } from './guards.js';
 
 export interface CreateAppOptions {
   injectedClients?: InjectedServerClients;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  now?: () => number;
 }
 
 function mapProviderErrorStatus(error: ProviderError): 400 | 401 | 403 | 408 | 429 | 500 | 502 | 503 | 504 {
@@ -64,9 +68,16 @@ export function createApp(
     config: config.providerConfig,
     sleep: options.sleep,
   });
+  const nowFn = options.now ?? Date.now;
+  const globalRateLimiter = new InMemoryRateLimiter(
+    config.globalRateLimitMaxRequests,
+    config.rateLimitWindowMs,
+    1,
+  );
   const rateLimiter = new InMemoryRateLimiter(
     config.rateLimitMaxRequests,
     config.rateLimitWindowMs,
+    config.rateLimitMaxBuckets,
   );
   const liveConcurrencyLimiter = new ConcurrencyLimiter(config.maxConcurrentLiveRequests);
 
@@ -119,8 +130,11 @@ export function createApp(
         maxOutputTokens: config.providerConfig.maxOutputTokens,
         requestTimeoutMs: config.providerConfig.requestTimeoutMs,
         maxRetries: config.providerConfig.maxRetries,
+        maxAttemptsPerRequest: config.providerConfig.maxRetries + 1,
         rateLimitMaxRequests: config.rateLimitMaxRequests,
+        globalRateLimitMaxRequests: config.globalRateLimitMaxRequests,
         rateLimitWindowMs: config.rateLimitWindowMs,
+        rateLimitMaxBuckets: config.rateLimitMaxBuckets,
         maxConcurrentLiveRequests: config.maxConcurrentLiveRequests,
       },
       frameworkComponents: [
@@ -159,34 +173,24 @@ export function createApp(
   });
 
   app.post('/api/v1/ai/execute', async (c) => {
-    const contentLengthHeader = c.req.header('content-length');
-    if (contentLengthHeader) {
-      const declaredLength = Number(contentLengthHeader);
-      if (Number.isFinite(declaredLength) && declaredLength > config.maxRequestBodyBytes) {
-        const error = StructuredErrorSchema.parse({
-          code: 'PAYLOAD_TOO_LARGE',
-          message: `Request body exceeds maximum allowed ${config.maxRequestBodyBytes} bytes.`,
-          category: 'validation',
-          retryable: false,
-        });
-        return c.json({error}, 413);
-      }
-    }
-
-    const rawBody = await c.req.text();
-    if (Buffer.byteLength(rawBody, 'utf8') > config.maxRequestBodyBytes) {
+    if (!isSupportedJsonContentType(c.req.header('content-type'))) {
       const error = StructuredErrorSchema.parse({
-        code: 'PAYLOAD_TOO_LARGE',
-        message: `Request body exceeds maximum allowed ${config.maxRequestBodyBytes} bytes.`,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: 'Content-Type must be application/json (UTF-8).',
         category: 'validation',
         retryable: false,
       });
-      return c.json({error}, 413);
+      return c.json({error}, 415);
+    }
+
+    const bodyResult = await readBoundedJsonBody(c.req.raw, config.maxRequestBodyBytes);
+    if (!bodyResult.ok) {
+      return c.json({error: bodyResult.error}, bodyResult.status);
     }
 
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(rawBody);
+      parsedJson = JSON.parse(bodyResult.text);
     } catch {
       const error = StructuredErrorSchema.parse({
         code: 'INVALID_JSON',
@@ -233,6 +237,7 @@ export function createApp(
     }
 
     const isLiveExecution = targetProviderId !== 'mock';
+    let authenticatedToken: string | null = null;
     if (isLiveExecution) {
       if (!config.providerConfig.enableLiveAi) {
         const error = StructuredErrorSchema.parse({
@@ -255,7 +260,8 @@ export function createApp(
         return c.json({error}, 403);
       }
 
-      if (!verifyBearerToken(c.req.header('authorization'), config.authToken)) {
+      const rawAuth = c.req.header('authorization');
+      if (!verifyBearerToken(rawAuth, config.authToken)) {
         const error = StructuredErrorSchema.parse({
           code: 'UNAUTHORIZED',
           message: 'Valid Bearer authentication is required for live AI execution.',
@@ -264,10 +270,26 @@ export function createApp(
         });
         return c.json({error}, 401);
       }
+      authenticatedToken = extractCanonicalBearerToken(rawAuth);
     }
 
-    const bucketKey = deriveRateLimitBucketKey(c.req.header('authorization'));
-    const rateResult = rateLimiter.consume(bucketKey);
+    const nowMs = nowFn();
+    const globalResult = globalRateLimiter.consume('global', nowMs);
+    if (!globalResult.allowed) {
+      c.header('Retry-After', String(globalResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Server global rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: globalResult.retryAfterSeconds,
+        details: {scope: 'global'},
+      });
+      return c.json({error}, 429);
+    }
+
+    const bucketKey = deriveRateLimitBucketKey(authenticatedToken);
+    const rateResult = rateLimiter.consume(bucketKey, nowMs);
     if (!rateResult.allowed) {
       c.header('Retry-After', String(rateResult.retryAfterSeconds));
       const error = StructuredErrorSchema.parse({
@@ -276,6 +298,7 @@ export function createApp(
         category: 'rate_limit',
         retryable: true,
         retryAfterSeconds: rateResult.retryAfterSeconds,
+        details: {scope: 'identity'},
       });
       return c.json({error}, 429);
     }
@@ -291,8 +314,27 @@ export function createApp(
       return c.json({error}, 429);
     }
 
+    let slotReleased = false;
+    const releaseSlotOnce = () => {
+      if (isLiveExecution && !slotReleased) {
+        slotReleased = true;
+        liveConcurrencyLimiter.release();
+      }
+    };
+    let handedOffToUpstream = false;
+
     try {
-      const response = await orchestrator.execute(request, {signal: c.req.raw.signal});
+      const response = await orchestrator.execute(request, {
+        signal: c.req.raw.signal,
+        onUpstreamSettlement: (settled, alreadySettled) => {
+          handedOffToUpstream = true;
+          if (alreadySettled) {
+            releaseSlotOnce();
+          } else {
+            void settled.finally(releaseSlotOnce);
+          }
+        },
+      });
       return c.json(response, 200);
     } catch (err) {
       if (err instanceof ProviderError) {
@@ -309,8 +351,8 @@ export function createApp(
       });
       return c.json({error}, 500);
     } finally {
-      if (isLiveExecution) {
-        liveConcurrencyLimiter.release();
+      if (!handedOffToUpstream) {
+        releaseSlotOnce();
       }
     }
   });

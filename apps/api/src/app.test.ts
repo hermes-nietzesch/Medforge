@@ -5,7 +5,7 @@
 
 import {AIProviderResponseSchema, StructuredErrorSchema} from '@medforge/schemas';
 import {describe, expect, it, vi} from 'vitest';
-import {createApp, loadServerConfig} from './index.js';
+import {createApp, InMemoryRateLimiter, loadServerConfig} from './index.js';
 
 const validLiveJson = JSON.stringify({
   summary: 'Mocked live educational output.',
@@ -428,5 +428,312 @@ describe('@medforge/api integration tests', () => {
     expect(() => loadServerConfig({CORS_ALLOWED_ORIGINS: '*'})).toThrow();
     expect(() => loadServerConfig({PORT: '99999'})).toThrow();
     expect(() => loadServerConfig({AI_API_AUTH_TOKEN: 'short'})).toThrow();
+  });
+
+  it('canonicalizes authenticated rate-limit buckets, prevents arbitrary Authorization bucket spoofing, enforces global cap, and prunes expired buckets', async () => {
+    // 1. Equivalent Bearer header formatting shares the exact same bucket
+    const token = 'canonical-token-value-123456';
+    let currentTime = 1_000_000;
+    const authApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ENABLE_LIVE_AI: 'true',
+        AI_API_AUTH_TOKEN: token,
+        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_MODEL: 'gpt-4.1-mini',
+        AI_RATE_LIMIT_MAX_REQUESTS: '2',
+        AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '10',
+        AI_RATE_LIMIT_WINDOW_MS: '60000',
+      }),
+      {
+        now: () => currentTime,
+        injectedClients: {
+          openai: {
+            responses: {
+              create: vi.fn().mockResolvedValue({output_text: validLiveJson}),
+            },
+          },
+        },
+      },
+    );
+
+    const a1 = await authApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Forwarded: 'for=9.9.9.9',
+      },
+      body: JSON.stringify({requestId: 'canon-1', providerId: 'openai', task: 'mentor-guidance', prompt: 'Q1'}),
+    });
+    const a2 = await authApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `bearer   ${token}  `,
+        'X-Real-IP': '8.8.8.8',
+      },
+      body: JSON.stringify({requestId: 'canon-2', providerId: 'openai', task: 'mentor-guidance', prompt: 'Q2'}),
+    });
+    const a3 = await authApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `BEARER ${token}`,
+      },
+      body: JSON.stringify({requestId: 'canon-3', providerId: 'openai', task: 'mentor-guidance', prompt: 'Q3'}),
+    });
+    expect(a1.status).toBe(200);
+    expect(a2.status).toBe(200);
+    expect(a3.status).toBe(429);
+
+    // 2. Arbitrary unverified Authorization headers on mock requests NEVER bypass anonymous rate limit
+    const mockApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AI_RATE_LIMIT_MAX_REQUESTS: '2',
+        AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '20',
+      }),
+    );
+    const m1 = await mockApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-1'},
+      body: JSON.stringify({requestId: 'm-1', task: 'mentor-guidance', prompt: 'Topic 1'}),
+    });
+    const m2 = await mockApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-2'},
+      body: JSON.stringify({requestId: 'm-2', task: 'mentor-guidance', prompt: 'Topic 2'}),
+    });
+    const m3 = await mockApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer fake-user-3'},
+      body: JSON.stringify({requestId: 'm-3', task: 'mentor-guidance', prompt: 'Topic 3'}),
+    });
+    expect(m1.status).toBe(200);
+    expect(m2.status).toBe(200);
+    expect(m3.status).toBe(429);
+
+    // 3. Global rate limit ceiling stops requests across separate identities
+    const globalApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ENABLE_LIVE_AI: 'true',
+        AI_API_AUTH_TOKEN: token,
+        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_MODEL: 'gpt-4.1-mini',
+        AI_RATE_LIMIT_MAX_REQUESTS: '5',
+        AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '2',
+      }),
+      {
+        injectedClients: {
+          openai: {responses: {create: vi.fn().mockResolvedValue({output_text: validLiveJson})}},
+        },
+      },
+    );
+    const g1 = await globalApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({requestId: 'g-1', task: 'mentor-guidance', prompt: 'Global mock 1'}),
+    });
+    const g2 = await globalApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+      body: JSON.stringify({requestId: 'g-2', providerId: 'openai', task: 'mentor-guidance', prompt: 'Global live 2'}),
+    });
+    const g3 = await globalApp.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+      body: JSON.stringify({requestId: 'g-3', providerId: 'openai', task: 'mentor-guidance', prompt: 'Global live 3'}),
+    });
+    expect(g1.status).toBe(200);
+    expect(g2.status).toBe(200);
+    expect(g3.status).toBe(429);
+
+    // 4. Direct InMemoryRateLimiter bounded buckets & expired bucket pruning
+    const boundedLimiter = new InMemoryRateLimiter(5, 1000, 2, 1000);
+    expect(boundedLimiter.consume('bucket-a', 0).allowed).toBe(true);
+    expect(boundedLimiter.consume('bucket-b', 100).allowed).toBe(true);
+    expect(boundedLimiter.getBucketCount()).toBe(2);
+    // Rejects new distinct bucket fail-closed when maxBuckets reached with active entries
+    expect(boundedLimiter.consume('bucket-c', 200).allowed).toBe(false);
+    expect(boundedLimiter.getBucketCount()).toBe(2);
+    // After window elapses, expired buckets are pruned automatically
+    expect(boundedLimiter.consume('bucket-c', 2000).allowed).toBe(true);
+    expect(boundedLimiter.getBucketCount()).toBe(1);
+  });
+
+  it('enforces streaming body-size limits, validates Content-Type and Content-Length, and cancels oversized chunked streams early', async () => {
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AI_MAX_REQUEST_BODY_BYTES: '1024',
+      }),
+    );
+
+    // Missing / wrong Content-Type
+    const wrongType = await app.request('/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'text/plain'},
+      body: JSON.stringify({requestId: 'ct-1', task: 'mentor-guidance', prompt: 'Topic'}),
+    });
+    expect(wrongType.status).toBe(415);
+
+    // Malformed Content-Length
+    const badLength = await app.request(
+      new Request('http://localhost/api/v1/ai/execute', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Content-Length': 'not-a-number'},
+        body: JSON.stringify({requestId: 'cl-1', task: 'mentor-guidance', prompt: 'Topic'}),
+      }),
+    );
+    expect(badLength.status).toBe(400);
+
+    // Oversized declared Content-Length rejects immediately
+    const bigDeclared = await app.request(
+      new Request('http://localhost/api/v1/ai/execute', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Content-Length': '50000'},
+        body: JSON.stringify({requestId: 'cl-2', task: 'mentor-guidance', prompt: 'Topic'}),
+      }),
+    );
+    expect(bigDeclared.status).toBe(413);
+
+    // Misleading small Content-Length header on larger payload is still caught by streaming reader
+    const misleadingBody = JSON.stringify({
+      requestId: 'cl-mislead',
+      task: 'mentor-guidance',
+      prompt: 'X'.repeat(1500),
+    });
+    const misleadingReq = new Request('http://localhost/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Content-Length': '10'},
+      body: misleadingBody,
+    });
+    const misleadingRes = await app.request(misleadingReq);
+    expect(misleadingRes.status).toBe(413);
+
+    // Chunked stream without Content-Length is aborted early without reading all 50 chunks
+    let pulledChunks = 0;
+    const encoder = new TextEncoder();
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulledChunks >= 50) {
+          controller.close();
+          return;
+        }
+        pulledChunks += 1;
+        controller.enqueue(encoder.encode('A'.repeat(512)));
+      },
+    });
+    const streamReq = new Request('http://localhost/api/v1/ai/execute', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: chunkedStream,
+      duplex: 'half',
+    } as RequestInit & {duplex: 'half'});
+    const streamRes = await app.request(streamReq);
+    expect(streamRes.status).toBe(413);
+    expect(pulledChunks).toBeLessThanOrEqual(4);
+  });
+
+  it('holds live concurrency slot across non-cooperative timeout until upstream settles and logs zero payloads', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let resolveHung!: (value: {output_text: string}) => void;
+    let callCount = 0;
+
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ENABLE_LIVE_AI: 'true',
+        AI_API_AUTH_TOKEN: 'noncoop-conc-token-1234',
+        OPENAI_API_KEY: 'placeholder-key',
+        OPENAI_MODEL: 'gpt-4.1-mini',
+        AI_REQUEST_TIMEOUT_MS: '1000',
+        AI_MAX_CONCURRENT_LIVE_REQUESTS: '1',
+      }),
+      {
+        injectedClients: {
+          openai: {
+            responses: {
+              create: vi.fn(() => {
+                callCount += 1;
+                if (callCount === 1) {
+                  // Ignores AbortSignal cleanly
+                  return new Promise<{output_text: string}>((resolve) => {
+                    resolveHung = resolve;
+                  });
+                }
+                return Promise.resolve({output_text: validLiveJson});
+              }),
+            },
+          },
+        },
+      },
+    );
+
+    vi.useFakeTimers();
+    try {
+      const hungPromise = app.request('/api/v1/ai/execute', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer noncoop-conc-token-1234',
+        },
+        body: JSON.stringify({
+          requestId: 'noncoop-api-1',
+          providerId: 'openai',
+          task: 'mentor-guidance',
+          prompt: 'SECRET_EDUCATIONAL_PROMPT_MARKER',
+        }),
+      });
+
+      const [, hungRes] = await Promise.all([vi.advanceTimersByTimeAsync(1050), hungPromise]);
+      expect(hungRes.status).toBe(504);
+
+      // Concurrency slot must remain held while upstream promise 1 is still unresolved
+      const blockedRes = await app.request('/api/v1/ai/execute', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer noncoop-conc-token-1234',
+        },
+        body: JSON.stringify({
+          requestId: 'noncoop-api-2',
+          providerId: 'openai',
+          task: 'mentor-guidance',
+          prompt: 'Explain acute cholangitis.',
+        }),
+      });
+      expect(blockedRes.status).toBe(429);
+
+      // Once hung upstream promise resolves, slot releases and next request succeeds
+      resolveHung({output_text: validLiveJson});
+      await vi.advanceTimersByTimeAsync(0);
+
+      const recoveredRes = await app.request('/api/v1/ai/execute', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer noncoop-conc-token-1234',
+        },
+        body: JSON.stringify({
+          requestId: 'noncoop-api-3',
+          providerId: 'openai',
+          task: 'mentor-guidance',
+          prompt: 'Explain acute cholangitis.',
+        }),
+      });
+      expect(recoveredRes.status).toBe(200);
+
+      const logOutput = [...logSpy.mock.calls.flat(), ...errSpy.mock.calls.flat()].join(' ');
+      expect(logOutput).not.toContain('SECRET_EDUCATIONAL_PROMPT_MARKER');
+    } finally {
+      vi.useRealTimers();
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 });
