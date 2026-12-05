@@ -13,12 +13,14 @@ import {
   LearnerResponseSchema,
   LearningMaterialSchema,
   LearningObjectiveSchema,
+  ProvidersListResponseSchema,
   SourceReferenceSchema,
   SpecialtyProgressSchema,
   StructuredErrorSchema,
   StudyPlanSchema,
   StudySessionSchema,
   StudyTopicSchema,
+  TopicIdSchema,
 } from './index.js';
 
 const syntheticMetadata = {
@@ -146,22 +148,41 @@ describe('@medforge/schemas', () => {
       prompt: 'Outline a study checklist for acute cholecystitis.',
       topicIds: [topic.id],
       maxTokens: 512,
+      providerId: 'mock',
+      temperature: 0.2,
     });
     expect(aiRequest.task).toBe('mentor-guidance');
 
     const aiResponse = AIProviderResponseSchema.parse({
       requestId: aiRequest.requestId,
-      providerId: 'mock-provider',
+      providerId: 'mock',
       modelId: 'medforge-mock-v1',
+      executionMode: 'mock',
       simulated: true,
       outputText: 'Simulated educational checklist.',
+      structuredContent: {
+        summary: 'Simulated educational checklist.',
+        keyPoints: ['Identify Calot triangle boundaries.'],
+        studyQuestions: ['What are the borders of Calot triangle?'],
+        cautions: ['Educational prototype only.'],
+      },
+      durationMs: 2,
+      validationStatus: 'schema-valid',
+      provenance: {
+        schemaValid: true,
+        aiGenerated: false,
+        sourceGrounded: true,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+      },
       sourceReferences: [source],
       metadata: {
         ...syntheticMetadata,
-        contentOrigin: 'ai-generated',
+        contentOrigin: 'synthetic',
       },
     });
     expect(aiResponse.simulated).toBe(true);
+    expect(aiResponse.executionMode).toBe('mock');
 
     const structuredError = StructuredErrorSchema.parse({
       code: 'VALIDATION_FAILED',
@@ -171,6 +192,111 @@ describe('@medforge/schemas', () => {
       details: {field: 'startTime'},
     });
     expect(structuredError.code).toBe('VALIDATION_FAILED');
+  });
+
+  it('rejects inconsistent AIProviderResponse provenance, simulated flags, or ungrounded source claims', () => {
+    const baseResponse = {
+      requestId: 'req-bad-1',
+      providerId: 'mock',
+      modelId: 'medforge-mock-v1',
+      executionMode: 'mock' as const,
+      simulated: true,
+      outputText: 'Sample output.',
+      structuredContent: {
+        summary: 'Sample summary.',
+        keyPoints: [],
+        studyQuestions: [],
+        cautions: [],
+      },
+      durationMs: 1,
+      validationStatus: 'schema-valid' as const,
+      provenance: {
+        schemaValid: true,
+        aiGenerated: false,
+        sourceGrounded: false,
+        medicallyReviewed: false as const,
+        clinicallyValidated: false as const,
+      },
+      sourceReferences: [],
+      metadata: syntheticMetadata,
+    };
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        simulated: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        provenance: {
+          ...baseResponse.provenance,
+          sourceGrounded: true,
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        provenance: {
+          ...baseResponse.provenance,
+          medicallyReviewed: true,
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('enforces strict lowercase kebab-case TopicIdSchema limits and validates ProvidersListResponseSchema', () => {
+    expect(TopicIdSchema.safeParse('topic-surgery-calot').success).toBe(true);
+    expect(TopicIdSchema.safeParse('gi-cholecystitis').success).toBe(true);
+
+    expect(TopicIdSchema.safeParse('Free text with spaces').success).toBe(false);
+    expect(TopicIdSchema.safeParse('Topic-Uppercase').success).toBe(false);
+    expect(TopicIdSchema.safeParse('patient:john-doe').success).toBe(false);
+    expect(TopicIdSchema.safeParse('a@b.com').success).toBe(false);
+    expect(TopicIdSchema.safeParse('a'.repeat(65)).success).toBe(false);
+
+    expect(
+      AIProviderRequestSchema.safeParse({
+        requestId: 'req-too-many-topics',
+        task: 'mentor-guidance',
+        prompt: 'Explain shock.',
+        topicIds: Array.from({length: 21}, (_, idx) => `topic-${idx}`),
+      }).success,
+    ).toBe(false);
+
+    const validProviders = ProvidersListResponseSchema.safeParse({
+      status: 'prototype',
+      educationalUseOnly: true,
+      clinicallyValidated: false,
+      liveAiEnabled: false,
+      defaultProvider: 'mock',
+      providers: [
+        {
+          id: 'mock',
+          displayName: 'MedForge Deterministic Mock Provider',
+          mode: 'mock',
+          configured: true,
+          enabled: true,
+          requiresCredentials: false,
+          model: 'medforge-mock-v1',
+        },
+      ],
+    });
+    expect(validProviders.success).toBe(true);
+
+    const invalidProviders = ProvidersListResponseSchema.safeParse({
+      status: 'prototype',
+      educationalUseOnly: true,
+      clinicallyValidated: true,
+      liveAiEnabled: false,
+      defaultProvider: 'mock',
+      providers: [],
+    });
+    expect(invalidProviders.success).toBe(false);
   });
 
   it('rejects clinicallyValidated=true and invalid educational metadata', () => {

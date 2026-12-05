@@ -47,15 +47,30 @@ jobs:
       - name: Build all apps and packages
         run: npm run build
 
-      - name: Execute developer examples
+      - name: Execute offline developer examples
         run: npm run examples
 
-      - name: Verify GEMINI_API_KEY is not bundled into web dist
+      - name: Verify live AI secrets and server-only SDKs do not enter web dist
         env:
-          GEMINI_API_KEY: CI_LEAK_SENTINEL_TEST
+          GEMINI_API_KEY: CI_SENTINEL_GEMINI_KEY
+          GOOGLE_API_KEY: CI_SENTINEL_GOOGLE_KEY
+          ANTHROPIC_API_KEY: CI_SENTINEL_ANTHROPIC_KEY
+          OPENAI_API_KEY: CI_SENTINEL_OPENAI_KEY
         run: |
           npm run build -w @medforge/web
-          if grep -R "CI_LEAK_SENTINEL_TEST" apps/web/dist/; then
-            echo "ERROR: Sentinel API key leaked into client bundle!"
-            exit 1
-          fi
+          for pattern in \
+            "CI_SENTINEL_GEMINI_KEY" \
+            "CI_SENTINEL_GOOGLE_KEY" \
+            "CI_SENTINEL_ANTHROPIC_KEY" \
+            "CI_SENTINEL_OPENAI_KEY" \
+            "@medforge/providers-server" \
+            "@anthropic-ai/sdk" \
+            "@google/genai" \
+            "GoogleGenAI" \
+            "ANTHROPIC_API_KEY" \
+            "OPENAI_API_KEY"; do
+            if grep -R "$pattern" apps/web/dist/; then
+              echo "ERROR: Forbidden pattern '$pattern' found in client bundle!"
+              exit 1
+            fi
+          done

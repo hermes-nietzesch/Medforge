@@ -1,6 +1,6 @@
 # Developer Quickstart
 
-This guide explains how to install dependencies, run the frontend and API locally, reuse MedForge packages, and run verification checks.
+This guide explains how to install dependencies, run the frontend and backend API locally without credentials, run standalone examples, and optionally test live providers.
 
 ## Prerequisites
 
@@ -16,63 +16,37 @@ npm ci
 npm run build:packages
 ```
 
-> **Note:** Until Sprint 0.2 is merged into `main`, switch to `feat/modular-architecture` after cloning (`git checkout feat/modular-architecture`).
+> **Note:** Until Sprint 1 is merged into `main`, switch to `feat/ai-provider-integration` after cloning (`git checkout feat/ai-provider-integration`).
 
-## 2. Run the Frontend Prototype (`@medforge/web`)
+## 2. Run the API & Frontend Prototype (Offline Mock Default)
 
-```bash
-npm run dev:web
-```
-
-Vite serves the educational prototype at `http://localhost:3000`. All screens run offline with demonstration data and zero AI API calls.
-
-## 3. Run the Minimal Backend API (`@medforge/api`)
+Start the backend API on `http://127.0.0.1:3001`:
 
 ```bash
 npm run dev:api
 ```
 
-By default, `@medforge/api` listens on `http://127.0.0.1:3001` and exposes:
+In a second terminal, start the frontend on `http://localhost:3000`:
 
-- `GET /health`
-- `GET /api/v1/capabilities`
+```bash
+npm run dev:web
+```
 
-Optional environment variables (defaults apply automatically in development):
+Vite proxies `/api/*` requests to `http://127.0.0.1:3001`. In AI Mentor, default execution uses `MockAIProvider` with zero credentials or external calls.
 
-- `PORT` (default `3001`)
-- `CORS_ALLOWED_ORIGINS` (comma-separated URLs, default `http://localhost:3000,http://127.0.0.1:3000`; `*` is rejected)
-- `ENABLE_LIVE_AI` (must remain unset or `false` in Sprint 0.2)
-
-## 4. Run Standalone Developer Examples
+## 3. Run Standalone Developer Examples
 
 ```bash
 npm run examples
 ```
 
-See [examples/README.md](../examples/README.md) for details on `study-time-calculator.ts` and `assessment-scorer.ts`.
+See [examples/README.md](../examples/README.md) for all offline and optional live examples.
 
-## 5. Use `@medforge/core` and `@medforge/providers` in Your Own Code
+## 4. Optional Live Provider Testing
 
-```ts
-import {calculateAvailableStudyTime} from '@medforge/core';
-import {createMockProvider} from '@medforge/providers';
+To test a live server-side adapter via `@medforge/api`, set `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN`, `AI_PROVIDER`, and that provider's API key + model in your local server environment (never in `VITE_*` variables). See [docs/AI_PROVIDER_GUIDE.md](AI_PROVIDER_GUIDE.md).
 
-const slots = calculateAvailableStudyTime({
-  dayStart: '06:00',
-  dayEnd: '21:00',
-  commitments: [{label: 'Ward Rounds', startTime: '08:00', endTime: '14:00'}],
-});
-
-const provider = createMockProvider();
-const simulated = await provider.execute({
-  requestId: 'req-1',
-  task: 'study-plan',
-  prompt: 'Outline a 2-hour surgical anatomy review.',
-  topicIds: [],
-});
-```
-
-## 6. Run All Verification Checks
+## 5. Run Full Verification Suite
 
 ```bash
 npm run typecheck

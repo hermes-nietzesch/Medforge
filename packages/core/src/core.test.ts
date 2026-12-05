@@ -10,6 +10,7 @@ import {
   calculateAssessmentScore,
   calculateAvailableStudyTime,
   createStudySession,
+  detectPotentialPatientIdentifiers,
   normalizeStudyTopics,
 } from './index.js';
 
@@ -272,6 +273,43 @@ describe('@medforge/core', () => {
           {specialty: 'GI', topicId: 't-1', confidencePercent: 110, completed: false},
         ]),
       ).toThrow();
+    });
+  });
+
+  describe('detectPotentialPatientIdentifiers', () => {
+    it('flags obvious patient identifier patterns without claiming anonymization guarantees', () => {
+      const flagged = detectPotentialPatientIdentifiers(
+        'Patient Name: Jane Doe, DOB: 01/15/1980, MRN: 4829103, email test@example.org',
+      );
+      expect(flagged.hasPotentialIdentifiers).toBe(true);
+      expect(flagged.matchedCategories).toEqual(
+        expect.arrayContaining(['patient-name-label', 'dob', 'mrn', 'email']),
+      );
+      expect(flagged.guaranteesAnonymization).toBe(false);
+    });
+
+    it('flags kebab-case and dashed identifier tokens embedded in transmitted fields', () => {
+      const mrnToken = detectPotentialPatientIdentifiers('Topic IDs: mrn-998877');
+      expect(mrnToken.hasPotentialIdentifiers).toBe(true);
+      expect(mrnToken.matchedCategories).toContain('mrn');
+      expect(mrnToken.guaranteesAnonymization).toBe(false);
+
+      const dobToken = detectPotentialPatientIdentifiers('Topic IDs: dob-1985-05-12');
+      expect(dobToken.hasPotentialIdentifiers).toBe(true);
+      expect(dobToken.matchedCategories).toContain('dob');
+
+      const ssnToken = detectPotentialPatientIdentifiers('Topic IDs: 123-45-6789');
+      expect(ssnToken.hasPotentialIdentifiers).toBe(true);
+      expect(ssnToken.matchedCategories).toContain('ssn');
+    });
+
+    it('allows clean de-identified educational questions', () => {
+      const clean = detectPotentialPatientIdentifiers(
+        'Review management differences between acute cholecystitis and biliary colic in surgical rounds.',
+      );
+      expect(clean.hasPotentialIdentifiers).toBe(false);
+      expect(clean.matchedCategories).toEqual([]);
+      expect(clean.guaranteesAnonymization).toBe(false);
     });
   });
 });

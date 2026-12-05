@@ -3,25 +3,53 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {loadProviderConfig, ServerProviderConfig} from '@medforge/providers-server';
+import {AIProviderTask, AIProviderTaskSchema} from '@medforge/schemas';
 import {z} from 'zod';
 
 const DEFAULT_CORS_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+const DEFAULT_ALLOWED_TASKS: AIProviderTask[] = [
+  'study-plan',
+  'note-summary',
+  'mcq-generation',
+  'mentor-guidance',
+];
+
+const OptionalTokenSchema = z
+  .string()
+  .optional()
+  .transform((val) => {
+    const trimmed = val?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  });
 
 const RawServerEnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   CORS_ALLOWED_ORIGINS: z.string().optional(),
-  ENABLE_LIVE_AI: z
-    .enum(['false', '0', ''])
-    .optional()
-    .default('false'),
+  AI_API_AUTH_TOKEN: OptionalTokenSchema,
+  AI_ALLOWED_TASKS: z.string().optional(),
+  AI_MAX_REQUEST_BODY_BYTES: z.coerce.number().int().min(1024).max(131072).default(32768),
+  AI_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).max(1000).default(20),
+  AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).max(5000).optional(),
+  AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+  AI_RATE_LIMIT_MAX_BUCKETS: z.coerce.number().int().min(4).max(4096).default(256),
+  AI_MAX_CONCURRENT_LIVE_REQUESTS: z.coerce.number().int().min(1).max(20).default(2),
 });
 
 export interface ServerConfig {
   port: number;
   nodeEnv: 'development' | 'test' | 'production';
   corsAllowedOrigins: string[];
-  liveAiEnabled: false;
+  providerConfig: ServerProviderConfig;
+  authToken?: string;
+  allowedTasks: AIProviderTask[];
+  maxRequestBodyBytes: number;
+  rateLimitMaxRequests: number;
+  globalRateLimitMaxRequests: number;
+  rateLimitWindowMs: number;
+  rateLimitMaxBuckets: number;
+  maxConcurrentLiveRequests: number;
 }
 
 /**
@@ -31,10 +59,17 @@ export function loadServerConfig(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
   const parsed = RawServerEnvSchema.safeParse({
-    PORT: env.PORT,
-    NODE_ENV: env.NODE_ENV,
+    PORT: env.PORT || undefined,
+    NODE_ENV: env.NODE_ENV || undefined,
     CORS_ALLOWED_ORIGINS: env.CORS_ALLOWED_ORIGINS,
-    ENABLE_LIVE_AI: env.ENABLE_LIVE_AI,
+    AI_API_AUTH_TOKEN: env.AI_API_AUTH_TOKEN,
+    AI_ALLOWED_TASKS: env.AI_ALLOWED_TASKS,
+    AI_MAX_REQUEST_BODY_BYTES: env.AI_MAX_REQUEST_BODY_BYTES || undefined,
+    AI_RATE_LIMIT_MAX_REQUESTS: env.AI_RATE_LIMIT_MAX_REQUESTS || undefined,
+    AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: env.AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS || undefined,
+    AI_RATE_LIMIT_WINDOW_MS: env.AI_RATE_LIMIT_WINDOW_MS || undefined,
+    AI_RATE_LIMIT_MAX_BUCKETS: env.AI_RATE_LIMIT_MAX_BUCKETS || undefined,
+    AI_MAX_CONCURRENT_LIVE_REQUESTS: env.AI_MAX_CONCURRENT_LIVE_REQUESTS || undefined,
   });
 
   if (!parsed.success) {
@@ -64,10 +99,38 @@ export function loadServerConfig(
     }
   }
 
+  if (parsed.data.AI_API_AUTH_TOKEN && parsed.data.AI_API_AUTH_TOKEN.length < 16) {
+    throw new Error('AI_API_AUTH_TOKEN must be at least 16 characters when configured');
+  }
+
+  const allowedTasks: AIProviderTask[] = parsed.data.AI_ALLOWED_TASKS
+    ? parsed.data.AI_ALLOWED_TASKS.split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => AIProviderTaskSchema.parse(t))
+    : DEFAULT_ALLOWED_TASKS;
+
+  if (allowedTasks.length === 0) {
+    throw new Error('AI_ALLOWED_TASKS must include at least one valid task');
+  }
+
+  const providerConfig = loadProviderConfig(env);
+  const globalRateLimitMaxRequests =
+    parsed.data.AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS ??
+    Math.max(parsed.data.AI_RATE_LIMIT_MAX_REQUESTS * 3, 60);
+
   return {
     port: parsed.data.PORT,
     nodeEnv: parsed.data.NODE_ENV,
     corsAllowedOrigins: origins,
-    liveAiEnabled: false,
+    providerConfig,
+    authToken: parsed.data.AI_API_AUTH_TOKEN,
+    allowedTasks,
+    maxRequestBodyBytes: parsed.data.AI_MAX_REQUEST_BODY_BYTES,
+    rateLimitMaxRequests: parsed.data.AI_RATE_LIMIT_MAX_REQUESTS,
+    globalRateLimitMaxRequests,
+    rateLimitWindowMs: parsed.data.AI_RATE_LIMIT_WINDOW_MS,
+    rateLimitMaxBuckets: parsed.data.AI_RATE_LIMIT_MAX_BUCKETS,
+    maxConcurrentLiveRequests: parsed.data.AI_MAX_CONCURRENT_LIVE_REQUESTS,
   };
 }

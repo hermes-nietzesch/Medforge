@@ -18,7 +18,7 @@ serve(
   },
   (info) => {
     console.log(
-      `[@medforge/api] listening on http://127.0.0.1:${info.port} (mode=prototype, liveAi=false)`,
+      `[@medforge/api] listening on http://127.0.0.1:${info.port} (mode=prototype, liveAi=${config.providerConfig.enableLiveAi})`,
     );
   },
 );

@@ -1,7 +1,7 @@
 {
   "name": "medforge",
   "private": true,
-  "version": "0.2.0-dev",
+  "version": "0.3.0-dev",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -15,15 +15,15 @@
     "dev": "npm run dev -w @medforge/web",
     "dev:web": "npm run dev -w @medforge/web",
     "dev:api": "npm run dev -w @medforge/api",
-    "build:packages": "npm run build -w @medforge/schemas && npm run build -w @medforge/core && npm run build -w @medforge/providers",
+    "build:packages": "npm run build -w @medforge/schemas && npm run build -w @medforge/core && npm run build -w @medforge/providers && npm run build -w @medforge/providers-server",
     "build": "npm run build:packages && npm run build -w @medforge/api && npm run build -w @medforge/web",
     "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
     "lint": "npm run typecheck",
-    "test:unit": "npm run build:packages && npm run test -w @medforge/schemas && npm run test -w @medforge/core && npm run test -w @medforge/providers && npm run test -w @medforge/web",
+    "test:unit": "npm run build:packages && npm run test -w @medforge/schemas && npm run test -w @medforge/core && npm run test -w @medforge/providers && npm run test -w @medforge/providers-server && npm run test -w @medforge/web",
     "test:integration": "npm run build:packages && npm run test -w @medforge/api",
     "test": "npm run build:packages && npm run test --workspaces --if-present",
-    "examples": "npm run build:packages && tsx examples/study-time-calculator.ts && tsx examples/assessment-scorer.ts",
-    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','apps/web/dist','apps/api/dist','packages/schemas/dist','packages/core/dist','packages/providers/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+    "examples": "npm run build:packages && tsx examples/study-time-calculator.ts && tsx examples/assessment-scorer.ts && tsx examples/provider-mock-execution.ts && tsx examples/provider-registry-selection.ts && tsx examples/provider-errors-and-cancellation.ts",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','apps/web/dist','apps/api/dist','packages/schemas/dist','packages/core/dist','packages/providers/dist','packages/providers-server/dist']) fs.rmSync(p,{recursive:true,force:true});\""
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

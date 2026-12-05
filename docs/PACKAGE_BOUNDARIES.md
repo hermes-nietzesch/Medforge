@@ -1,40 +1,31 @@
 # Package Boundaries
 
-MedForge enforces strict dependency boundaries so reusable packages remain portable, testable without a browser or HTTP server, and cleanly separated from client-side bundles.
+MedForge enforces strict dependency boundaries across all six workspaces and developer examples.
 
 ## Dependency Matrix
 
-| Workspace | Allowed Internal Dependencies | Forbidden Dependencies |
+| Workspace | Allowed Internal Dependencies | Forbidden Dependencies / Specifiers |
 | --- | --- | --- |
-| `@medforge/schemas` | None | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/core`, `@medforge/providers`, `@medforge/web`, `@medforge/api`, live AI vendor SDKs |
-| `@medforge/core` | `@medforge/schemas` | `react`, `react-dom`, browser DOM APIs, `hono`, `@hono/node-server`, `@medforge/providers`, `@medforge/web`, `@medforge/api`, live AI vendor SDKs |
-| `@medforge/providers` | `@medforge/schemas` | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/web`, `@medforge/api`, live AI vendor SDKs |
-| `@medforge/api` | `@medforge/schemas`, `@medforge/core`, `@medforge/providers` | `react`, `react-dom`, `@medforge/web`, live AI vendor SDKs (Sprint 0.2) |
-| `@medforge/web` | `@medforge/schemas`, `@medforge/core` | `@medforge/api`, `@medforge/providers`, `hono`, `@hono/node-server`, live AI vendor SDKs |
+| `@medforge/schemas` | None | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/core`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/web`, `@medforge/api`, live AI SDKs |
+| `@medforge/core` | `@medforge/schemas` | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/web`, `@medforge/api`, live AI SDKs |
+| `@medforge/providers` | `@medforge/schemas` | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/providers-server`, `@medforge/web`, `@medforge/api`, live AI SDKs |
+| `@medforge/providers-server` | `@medforge/schemas`, `@medforge/core`, `@medforge/providers` | `react`, `react-dom`, `hono`, `@hono/node-server`, `@medforge/web`, `@medforge/api` |
+| `@medforge/api` | `@medforge/schemas`, `@medforge/core`, `@medforge/providers`, `@medforge/providers-server` | `react`, `react-dom`, `@medforge/web`, direct live AI SDKs |
+| `@medforge/web` | `@medforge/schemas`, `@medforge/core` | `@medforge/api`, `@medforge/providers`, `@medforge/providers-server`, `hono`, `@hono/node-server`, live AI SDKs |
 
-## Provider Boundary Metadata vs. Enforceable Isolation
+## Enforceable Server-Only Isolation Mechanisms
 
-In Sprint 0.2, `ProviderConfigBoundary` (`serverSideOnly`, `credentialEnvVar`, `allowsClientExecution`) on `AIProvider` is **descriptive metadata only**—it documents intended execution rules and does **not** enforce runtime or bundler-level credential isolation by itself. Today, `@medforge/providers` contains only `MockAIProvider` (requiring zero credentials), and `@medforge/web` is prevented from importing `@medforge/providers` by workspace manifests and boundary tests.
+Unlike Sprint 0.2's descriptive `ProviderConfigBoundary` metadata alone, Sprint 1 enforces isolation structurally:
 
-When live adapters are introduced in Sprint 1, credential isolation must be enforced structurally via server-only adapter modules/subpaths, Vite/bundler import guards, runtime environment assertions, and server-side-only secret injection in `@medforge/api`.
+1. **Package Split:** Live SDKs live exclusively in `@medforge/providers-server` (never in `@medforge/providers` or `@medforge/web`).
+2. **Vite Bundler Restriction:** `forbidServerOnlyImports()` in `apps/web/vite.config.ts` checks both `resolveId()` (including relative paths) and post-resolution `load()` hooks to fail builds if `@medforge/web` attempts to import `@medforge/providers-server`, `@medforge/api`, `hono`, `@hono/node-server`, `@anthropic-ai/sdk`, `@google/genai`, or `openai` via static imports, dynamic `import()`, side-effect imports, re-exports, aliases, or relative paths. Verified by real negative Vite `build()` tests in `apps/web/src/security.test.ts`.
+3. **Runtime Guard:** `assertServerRuntime()` throws `BROWSER_EXECUTION_FORBIDDEN` if browser globals (`window` or `document`) exist.
+4. **Multi-Form Import Boundary Tests:** `packages/core/src/boundaries.test.ts` inspects package manifests and source files across all 6 workspaces and `examples/*.ts` for static imports, side-effect imports, re-exports, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses.
+5. **CI Bundle Sentinel & SDK Scan:** `.github/workflows/ci.yml` injects sentinel API keys during `@medforge/web` build and fails if any sentinel or SDK identifier appears in `apps/web/dist/`.
 
 ## Public Package Exports
 
-- **`@medforge/schemas` (`packages/schemas/src/index.ts`):**
-  - Constants & primitives: `DEFAULT_EDUCATIONAL_DISCLAIMER`, `StableIdSchema`, `ContentOriginSchema`, `TimeOfDaySchema`, `IsoDateSchema`, `EducationalMetadataSchema`.
-  - Domain schemas & types: `StudyTopicSchema`/`StudyTopic`, `LearningObjectiveSchema`/`LearningObjective`, `StudySessionCategorySchema`/`StudySessionCategory`, `StudySessionSchema`/`StudySession`, `StudyPlanSchema`/`StudyPlan`, `SourceReferenceSchema`/`SourceReference`, `LearningMaterialSchema`/`LearningMaterial`, `AssessmentOptionSchema`/`AssessmentOption`, `AssessmentQuestionSchema`/`AssessmentQuestion`, `LearnerResponseSchema`/`LearnerResponse`, `SpecialtyStatusSchema`/`SpecialtyStatus`, `SpecialtyProgressSchema`/`SpecialtyProgress`, `AIProviderTaskSchema`/`AIProviderTask`, `AIProviderRequestSchema`/`AIProviderRequest`, `AIProviderResponseSchema`/`AIProviderResponse`, `StructuredErrorSchema`/`StructuredError`.
-- **`@medforge/core` (`packages/core/src/index.ts`):**
-  - `normalizeStudyTopics` (and `RawStudyTopicInput`)
-  - `parseTimeToMinutes`, `formatMinutesToTime`, `createStudySession` (and `CreateStudySessionInput`)
-  - `calculateAvailableStudyTime` (and `TimeCommitment`, `AvailableStudySlot`, `CalculateAvailableStudyTimeInput`, `AvailableStudyTimeResult`)
-  - `calculateAssessmentScore` (and `QuestionScoreDetail`, `AssessmentScoreResult`)
-  - `deriveSpecialtyStatus`, `aggregateProgressBySpecialty` (and `TopicProgressRecord`)
-- **`@medforge/providers` (`packages/providers/src/index.ts`):**
-  - Types & interfaces: `AIProvider`, `ProviderIdentity`, `ProviderCapabilities`, `ProviderConfigBoundary`, `ProviderExecutionOptions`, `ProviderErrorDetails`.
-  - Error class: `ProviderError`.
-  - Implementation: `MockAIProvider`, `createMockProvider`, `MockProviderOptions`.
-
-## Automated Enforcement
-
-- `packages/core/src/boundaries.test.ts` scans package manifests and source imports across **all five workspaces** (`packages/schemas`, `packages/core`, `packages/providers`, `apps/api`, `apps/web`) and verifies that `examples/*.ts` import only public `@medforge/*` entry points.
-- `apps/web/src/security.test.ts` verifies `@medforge/web` does not depend on `@medforge/api`, inject credentials into Vite, or reference external image hosts.
+- **`@medforge/schemas`:** All 13 core contracts plus `TopicIdSchema`, `ProviderAvailabilitySummarySchema`, `ProvidersListResponseSchema`, `ExecutionModeSchema`, `TokenUsageSchema`, `ValidationStatusSchema`, `ContentProvenanceSchema`, `StructuredEducationalContentSchema`, `StructuredErrorCategorySchema`.
+- **`@medforge/core`:** `normalizeStudyTopics`, `parseTimeToMinutes`, `formatMinutesToTime`, `createStudySession`, `calculateAvailableStudyTime`, `calculateAssessmentScore`, `deriveSpecialtyStatus`, `aggregateProgressBySpecialty`, `detectPotentialPatientIdentifiers`.
+- **`@medforge/providers`:** `AIProvider`, `ProviderIdentity`, `ProviderCapabilities`, `ProviderConfigBoundary`, `ProviderExecutionOptions`, `ProviderError`, `MockAIProvider`, `createMockProvider`, `ProviderRegistry`, `createDefaultRegistry`, `ProviderMetadataSummary`.
+- **`@medforge/providers-server`:** `assertServerRuntime`, `loadProviderConfig`, `buildEducationalSystemInstruction`, `buildEducationalUserPrompt`, `parseStructuredEducationalOutput`, `normalizeProviderSdkError`, `parseRetryAfterSeconds`, `AnthropicProvider`, `GeminiProvider`, `OpenAIProvider`, `createServerProviderRegistry`, `describeProviderAvailability`, `AIOrchestrator`, `createAIOrchestrator`.

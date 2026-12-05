@@ -10,6 +10,7 @@ import {
   AIProviderResponseSchema,
   AIProviderTask,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
+  StructuredEducationalContent,
 } from '@medforge/schemas';
 import {ProviderError} from './errors.js';
 import {
@@ -26,15 +27,63 @@ export interface MockProviderOptions {
   modelId?: string;
 }
 
-const TASK_TEMPLATES: Record<AIProviderTask, string> = {
-  'study-plan':
-    '[SIMULATED MOCK OUTPUT] Sample study block allocation generated offline without a live AI model.',
-  'note-summary':
-    '[SIMULATED MOCK OUTPUT] Sample structured surgical note summary generated offline without a live AI model.',
-  'mcq-generation':
-    '[SIMULATED MOCK OUTPUT] Sample educational MCQ outline generated offline without a live AI model.',
-  'mentor-guidance':
-    '[SIMULATED MOCK OUTPUT] Sample Socratic study guidance generated offline without a live AI model.',
+const TASK_CONTENT: Record<
+  AIProviderTask,
+  (prompt: string) => StructuredEducationalContent
+> = {
+  'study-plan': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample study block outline generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Protect fixed clinical posting hours before allocating deep-study intervals.',
+      'Pair pre-posting review with short active-recall blocks after rounds.',
+    ],
+    studyQuestions: [
+      'Which high-yield rotation topics require active recall before tomorrow morning rounds?',
+    ],
+    cautions: [
+      'Simulated offline demonstration output only; verify schedules against your curriculum.',
+    ],
+  }),
+  'note-summary': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample structured surgical note summary generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Identify core anatomical landmarks before reviewing procedural variations.',
+      'Separate red-flag complications from routine post-operative monitoring.',
+    ],
+    studyQuestions: [
+      'What anatomical boundaries define the primary surgical safety zone in this topic?',
+    ],
+    cautions: [
+      'Simulated offline demonstration output only; not medically reviewed or clinically validated.',
+    ],
+  }),
+  'mcq-generation': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample educational MCQ scaffold generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Focus stem vignettes on presentation, differential diagnosis, and initial workup.',
+      'Review rationales for both correct and distractor options.',
+    ],
+    studyQuestions: [
+      'Which clinical finding best differentiates the primary diagnosis from key mimics?',
+    ],
+    cautions: [
+      'Simulated offline demonstration output only; validate questions against accredited textbooks.',
+    ],
+  }),
+  'mentor-guidance': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample Socratic study guidance generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Break the clinical topic into presentation, pathophysiology, diagnostics, and management principles.',
+      'Test recall without looking at notes before consulting reference summaries.',
+    ],
+    studyQuestions: [
+      'What are the top three urgent differentials to rule out first in this presentation?',
+      'Which bedside or imaging finding would shift management priorities?',
+    ],
+    cautions: [
+      'Simulated offline demonstration output only; not a substitute for faculty supervision or clinical guidelines.',
+    ],
+  }),
 };
 
 /**
@@ -49,7 +98,7 @@ export class MockAIProvider implements AIProvider {
 
   constructor(options: MockProviderOptions = {}) {
     this.identity = {
-      id: options.id ?? 'mock-provider',
+      id: options.id ?? 'mock',
       displayName: options.displayName ?? 'MedForge Deterministic Mock Provider',
       vendor: 'medforge-local',
       isMock: true,
@@ -95,18 +144,30 @@ export class MockAIProvider implements AIProvider {
     }
 
     const req = parsed.data;
+    const structuredContent = TASK_CONTENT[req.task](req.prompt);
 
     return AIProviderResponseSchema.parse({
       requestId: req.requestId,
       providerId: this.identity.id,
       modelId: this.modelId,
+      executionMode: 'mock',
       simulated: true,
-      outputText: `${TASK_TEMPLATES[req.task]} Prompt echo: "${req.prompt}"`,
+      outputText: structuredContent.summary,
+      structuredContent,
       structuredPayload: {
         simulated: true,
         liveAiUsed: false,
         task: req.task,
         topicCount: req.topicIds.length,
+      },
+      durationMs: 0,
+      validationStatus: 'schema-valid',
+      provenance: {
+        schemaValid: true,
+        aiGenerated: false,
+        sourceGrounded: false,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
       },
       sourceReferences: [],
       metadata: {
