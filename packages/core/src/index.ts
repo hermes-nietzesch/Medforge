@@ -8,3 +8,4 @@ export * from './sessions.js';
 export * from './schedule.js';
 export * from './assessment.js';
 export * from './progress.js';
+export * from './privacy.js';

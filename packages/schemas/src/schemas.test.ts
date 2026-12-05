@@ -146,22 +146,41 @@ describe('@medforge/schemas', () => {
       prompt: 'Outline a study checklist for acute cholecystitis.',
       topicIds: [topic.id],
       maxTokens: 512,
+      providerId: 'mock',
+      temperature: 0.2,
     });
     expect(aiRequest.task).toBe('mentor-guidance');
 
     const aiResponse = AIProviderResponseSchema.parse({
       requestId: aiRequest.requestId,
-      providerId: 'mock-provider',
+      providerId: 'mock',
       modelId: 'medforge-mock-v1',
+      executionMode: 'mock',
       simulated: true,
       outputText: 'Simulated educational checklist.',
+      structuredContent: {
+        summary: 'Simulated educational checklist.',
+        keyPoints: ['Identify Calot triangle boundaries.'],
+        studyQuestions: ['What are the borders of Calot triangle?'],
+        cautions: ['Educational prototype only.'],
+      },
+      durationMs: 2,
+      validationStatus: 'schema-valid',
+      provenance: {
+        schemaValid: true,
+        aiGenerated: false,
+        sourceGrounded: true,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+      },
       sourceReferences: [source],
       metadata: {
         ...syntheticMetadata,
-        contentOrigin: 'ai-generated',
+        contentOrigin: 'synthetic',
       },
     });
     expect(aiResponse.simulated).toBe(true);
+    expect(aiResponse.executionMode).toBe('mock');
 
     const structuredError = StructuredErrorSchema.parse({
       code: 'VALIDATION_FAILED',
@@ -171,6 +190,61 @@ describe('@medforge/schemas', () => {
       details: {field: 'startTime'},
     });
     expect(structuredError.code).toBe('VALIDATION_FAILED');
+  });
+
+  it('rejects inconsistent AIProviderResponse provenance, simulated flags, or ungrounded source claims', () => {
+    const baseResponse = {
+      requestId: 'req-bad-1',
+      providerId: 'mock',
+      modelId: 'medforge-mock-v1',
+      executionMode: 'mock' as const,
+      simulated: true,
+      outputText: 'Sample output.',
+      structuredContent: {
+        summary: 'Sample summary.',
+        keyPoints: [],
+        studyQuestions: [],
+        cautions: [],
+      },
+      durationMs: 1,
+      validationStatus: 'schema-valid' as const,
+      provenance: {
+        schemaValid: true,
+        aiGenerated: false,
+        sourceGrounded: false,
+        medicallyReviewed: false as const,
+        clinicallyValidated: false as const,
+      },
+      sourceReferences: [],
+      metadata: syntheticMetadata,
+    };
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        simulated: false,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        provenance: {
+          ...baseResponse.provenance,
+          sourceGrounded: true,
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AIProviderResponseSchema.safeParse({
+        ...baseResponse,
+        provenance: {
+          ...baseResponse.provenance,
+          medicallyReviewed: true,
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it('rejects clinicallyValidated=true and invalid educational metadata', () => {
