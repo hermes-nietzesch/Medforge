@@ -1,0 +1,278 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {describe, expect, it} from 'vitest';
+import {
+  AIProviderRequestSchema,
+  AIProviderResponseSchema,
+  AssessmentOptionSchema,
+  AssessmentQuestionSchema,
+  DEFAULT_EDUCATIONAL_DISCLAIMER,
+  LearnerResponseSchema,
+  LearningMaterialSchema,
+  LearningObjectiveSchema,
+  SourceReferenceSchema,
+  SpecialtyProgressSchema,
+  StructuredErrorSchema,
+  StudyPlanSchema,
+  StudySessionSchema,
+  StudyTopicSchema,
+} from './index.js';
+
+const syntheticMetadata = {
+  educationalUseOnly: true as const,
+  clinicallyValidated: false as const,
+  contentOrigin: 'synthetic' as const,
+  disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+};
+
+describe('@medforge/schemas', () => {
+  it('validates all 13 core educational data contracts with valid synthetic data', () => {
+    const topic = StudyTopicSchema.parse({
+      id: 'topic-gi-cholecystitis',
+      slug: 'acute-cholecystitis',
+      title: 'Acute Cholecystitis',
+      specialty: 'Surgery',
+      tags: ['biliary', 'acute-abdomen'],
+      metadata: syntheticMetadata,
+    });
+    expect(topic.slug).toBe('acute-cholecystitis');
+
+    const objective = LearningObjectiveSchema.parse({
+      id: 'obj-calots-triangle',
+      topicId: topic.id,
+      description: "Identify the boundaries of Calot's triangle.",
+      cognitiveLevel: 'application',
+      metadata: syntheticMetadata,
+    });
+    expect(objective.cognitiveLevel).toBe('application');
+
+    const session = StudySessionSchema.parse({
+      id: 'session-1',
+      title: 'Pre-Posting Intensive',
+      description: 'Focused surgical anatomy review.',
+      startTime: '05:00',
+      endTime: '07:00',
+      durationMinutes: 120,
+      category: 'study',
+      topicIds: [topic.id],
+      metadata: syntheticMetadata,
+    });
+    expect(session.durationMinutes).toBe(120);
+
+    const plan = StudyPlanSchema.parse({
+      id: 'plan-day-1',
+      title: 'Surgery Rotation Schedule',
+      planDate: '2026-12-05',
+      postingStartTime: '08:00',
+      postingEndTime: '15:00',
+      sessions: [session],
+      totalStudyMinutes: 120,
+      metadata: syntheticMetadata,
+    });
+    expect(plan.sessions).toHaveLength(1);
+
+    const source = SourceReferenceSchema.parse({
+      id: 'src-synthetic-1',
+      title: 'Undergraduate Surgery Curriculum Outline',
+      sourceType: 'synthetic-case',
+      sectionRef: 'Module 4',
+    });
+    expect(source.sourceType).toBe('synthetic-case');
+
+    const material = LearningMaterialSchema.parse({
+      id: 'mat-1',
+      title: 'Laparoscopic Cholecystectomy Summary',
+      topicId: topic.id,
+      summaryPoints: ['Critical View of Safety reduces bile duct injury risk.'],
+      highYieldFacts: ["Moynihan's Hump describes a tortuous right hepatic artery."],
+      sourceReferences: [source],
+      metadata: {
+        ...syntheticMetadata,
+        contentOrigin: 'user-supplied',
+      },
+    });
+    expect(material.metadata.contentOrigin).toBe('user-supplied');
+
+    const optA = AssessmentOptionSchema.parse({
+      id: 'opt-a',
+      label: 'A',
+      text: 'Cystic duct, common hepatic duct, and inferior liver border',
+    });
+    const optB = AssessmentOptionSchema.parse({
+      id: 'opt-b',
+      label: 'B',
+      text: 'Portal vein, common bile duct, and hepatic artery',
+    });
+
+    const question = AssessmentQuestionSchema.parse({
+      id: 'q-1',
+      topicId: topic.id,
+      stem: "Which structures form the boundaries of Calot's triangle?",
+      options: [optA, optB],
+      correctOptionId: 'opt-a',
+      explanation: 'Calot triangle is bounded by the cystic duct, common hepatic duct, and liver.',
+      difficulty: 'foundational',
+      sourceReferences: [source],
+      metadata: syntheticMetadata,
+    });
+    expect(question.correctOptionId).toBe('opt-a');
+
+    const response = LearnerResponseSchema.parse({
+      id: 'resp-1',
+      questionId: question.id,
+      selectedOptionId: 'opt-a',
+      timeSpentSeconds: 32,
+    });
+    expect(response.selectedOptionId).toBe('opt-a');
+
+    const progress = SpecialtyProgressSchema.parse({
+      id: 'prog-surgery',
+      specialty: 'Surgery',
+      confidencePercent: 91,
+      completedTopics: 10,
+      totalTopics: 11,
+      status: 'mastered',
+      accuracyPercent: 88,
+      metadata: syntheticMetadata,
+    });
+    expect(progress.status).toBe('mastered');
+
+    const aiRequest = AIProviderRequestSchema.parse({
+      requestId: 'req-1',
+      task: 'mentor-guidance',
+      prompt: 'Outline a study checklist for acute cholecystitis.',
+      topicIds: [topic.id],
+      maxTokens: 512,
+    });
+    expect(aiRequest.task).toBe('mentor-guidance');
+
+    const aiResponse = AIProviderResponseSchema.parse({
+      requestId: aiRequest.requestId,
+      providerId: 'mock-provider',
+      modelId: 'medforge-mock-v1',
+      simulated: true,
+      outputText: 'Simulated educational checklist.',
+      sourceReferences: [source],
+      metadata: {
+        ...syntheticMetadata,
+        contentOrigin: 'ai-generated',
+      },
+    });
+    expect(aiResponse.simulated).toBe(true);
+
+    const structuredError = StructuredErrorSchema.parse({
+      code: 'VALIDATION_FAILED',
+      message: 'Input failed schema validation',
+      category: 'validation',
+      retryable: false,
+      details: {field: 'startTime'},
+    });
+    expect(structuredError.code).toBe('VALIDATION_FAILED');
+  });
+
+  it('rejects clinicallyValidated=true and invalid educational metadata', () => {
+    const result = StudyTopicSchema.safeParse({
+      id: 'topic-1',
+      slug: 'cardiology-ecg',
+      title: 'ECG Basics',
+      specialty: 'Cardiology',
+      metadata: {
+        educationalUseOnly: true,
+        clinicallyValidated: true,
+        contentOrigin: 'synthetic',
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects study sessions where endTime precedes startTime or duration mismatches', () => {
+    const reversed = StudySessionSchema.safeParse({
+      id: 's-bad-1',
+      title: 'Invalid Time',
+      description: 'End before start',
+      startTime: '14:00',
+      endTime: '12:00',
+      durationMinutes: 120,
+      category: 'study',
+      metadata: syntheticMetadata,
+    });
+    expect(reversed.success).toBe(false);
+
+    const mismatch = StudySessionSchema.safeParse({
+      id: 's-bad-2',
+      title: 'Mismatched Duration',
+      description: 'Wrong duration',
+      startTime: '08:00',
+      endTime: '10:00',
+      durationMinutes: 90,
+      category: 'study',
+      metadata: syntheticMetadata,
+    });
+    expect(mismatch.success).toBe(false);
+  });
+
+  it('rejects assessment questions whose correctOptionId does not exist or has duplicate options', () => {
+    const missingOption = AssessmentQuestionSchema.safeParse({
+      id: 'q-bad-1',
+      topicId: 'topic-1',
+      stem: 'Sample stem',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'First'},
+        {id: 'opt-b', label: 'B', text: 'Second'},
+      ],
+      correctOptionId: 'opt-c',
+      explanation: 'Missing option C',
+      metadata: syntheticMetadata,
+    });
+    expect(missingOption.success).toBe(false);
+
+    const duplicateOption = AssessmentQuestionSchema.safeParse({
+      id: 'q-bad-2',
+      topicId: 'topic-1',
+      stem: 'Sample stem',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'First'},
+        {id: 'opt-a', label: 'B', text: 'Duplicate ID'},
+      ],
+      correctOptionId: 'opt-a',
+      explanation: 'Duplicate option ID',
+      metadata: syntheticMetadata,
+    });
+    expect(duplicateOption.success).toBe(false);
+  });
+
+  it('rejects out-of-range confidence, invalid IDs, and malformed error codes', () => {
+    expect(
+      SpecialtyProgressSchema.safeParse({
+        id: 'prog-1',
+        specialty: 'GI',
+        confidencePercent: 105,
+        completedTopics: 1,
+        totalTopics: 5,
+        status: 'needs-review',
+        metadata: syntheticMetadata,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      LearnerResponseSchema.safeParse({
+        id: 'bad id with spaces',
+        questionId: 'q-1',
+        selectedOptionId: 'opt-a',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      StructuredErrorSchema.safeParse({
+        code: 'not-upper-snake',
+        message: 'Bad error code',
+        category: 'internal',
+        retryable: false,
+      }).success,
+    ).toBe(false);
+  });
+});
