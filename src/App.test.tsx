@@ -5,7 +5,7 @@
 
 import {render, screen, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import App from './App';
 
 describe('MedForge AI prototype smoke tests', () => {
@@ -85,5 +85,33 @@ describe('MedForge AI prototype smoke tests', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       /no live AI model request was made/i,
     );
+  });
+
+  it('makes zero external fetch requests across full app navigation and interactions', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const nav = screen.getByRole('navigation', {name: /primary navigation/i});
+
+      await user.click(within(nav).getByRole('button', {name: /^plan$/i}));
+      const previewButton = await screen.findByRole('button', {
+        name: /Preview Sample Timetable \(AI Offline\)/i,
+      });
+      await user.click(previewButton);
+
+      await user.click(within(nav).getByRole('button', {name: /^lab$/i}));
+      await screen.findByRole('heading', {name: /AI Lab/i});
+
+      await user.click(within(nav).getByRole('button', {name: /^mentor$/i}));
+      await screen.findByRole('heading', {name: /AI Mentor — Prototype Preview/i});
+
+      await user.click(within(nav).getByRole('button', {name: /^status$/i}));
+      await screen.findByRole('heading', {name: /System Confidence Heatmap/i});
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Official, unmodified Apache License 2.0 text in `LICENSE` (`Apache-2.0`) and `"license": "Apache-2.0"` in `package.json`, with standardized `SPDX-License-Identifier: Apache-2.0` headers across original source files.
+- Apache-2.0 license badge and GitHub Actions CI status badge in `README.md`.
 - Node.js engine constraint (`>=20.0.0`) and reproducible `package-lock.json`.
 - Vitest + jsdom + React Testing Library automated testing foundation (`vitest.config.ts`, `src/test/setup.ts`).
-- Smoke tests for app rendering, 5-screen navigation, prototype transparency assertions, and build security (`src/App.test.tsx`, `src/security.test.ts`).
+- Smoke tests for app rendering, 5-screen navigation, prototype transparency assertions, zero external `fetch` verification, and build security (`src/App.test.tsx`, `src/security.test.ts`).
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, and a client bundle credential-leak guard.
-- Open-source repository documentation: `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and `docs/LICENSING_PROPOSAL.md`.
+- Open-source repository documentation: `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and `docs/LICENSING_PROPOSAL.md` (recording maintainer approval and full transitive license audit).
 - Global educational prototype / non-clinical disclaimer banner and explicit demonstration-data labeling across Dashboard, Plan, Lab, Mentor, and Progress screens.
+
+### Security
+
+- Completed historical Git and working-tree secret scan using `gitleaks` (`0` real credentials found).
+- Documented `npm audit` findings (`0` production vulnerabilities; `3` dev-only advisories in `vitest@3.2.7` deferred for coordinated toolchain upgrade in Sprint 0.2) in `SECURITY.md`.
 
 ### Changed
 

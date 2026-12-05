@@ -1,6 +1,10 @@
 # MedForge AI
 
-> **Medical Education Prototype (`v0.1.0` — Sprint 0.1: Open-Source Foundation)**  
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml/badge.svg)](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml)
+
+> **Medical Education Prototype (`v0.1.0` — Sprint 0.1: Open-Source Foundation)**
+>
 > **Educational & Informational Use Only:** MedForge AI is an early-stage educational software prototype displaying demonstration data. It is **not** a medical device, clinical decision-support system, or validated diagnostic/therapeutic tool. Do not use it for patient care or clinical decision-making.
 
 ## Project Overview
@@ -73,11 +77,12 @@ The following capabilities are part of the target roadmap (`docs/ROADMAP.md`) an
 
 ### Steps
 
-1. Clone the repository:
+1. Clone the repository and switch to the current development branch (`feat/open-source-foundation` is required until Sprint 0.1 is merged into `main`):
 
    ```bash
    git clone https://github.com/hermes-nietzesch/Medforge.git
    cd Medforge
+   git checkout feat/open-source-foundation
    ```
 
 2. Install dependencies reproducibly from `package-lock.json`:
@@ -121,9 +126,11 @@ Contributions are welcome once you have reviewed our workflow and standards:
 - [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 
-## Licensing Status
+## Licensing
 
-`src/App.tsx` carries an `SPDX-License-Identifier: Apache-2.0` header, and a repository-wide license proposal is documented in [docs/LICENSING_PROPOSAL.md](docs/LICENSING_PROPOSAL.md). A root `LICENSE` file and `package.json` `"license"` field have **not** yet been applied pending explicit maintainer confirmation.
+MedForge AI is licensed under the **Apache License 2.0** ([LICENSE](LICENSE), SPDX: `Apache-2.0`).
+
+For the full third-party dependency audit and maintainer approval record, see [docs/LICENSING_PROPOSAL.md](docs/LICENSING_PROPOSAL.md).
 
 ## Medical Education Disclaimer
 
