@@ -1,41 +1,34 @@
 {
   "name": "medforge",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0-dev",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.12.0"
   },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0",
-    "build": "vite build",
-    "preview": "vite preview",
-    "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest"
-  },
-  "dependencies": {
-    "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "dev": "npm run dev -w @medforge/web",
+    "dev:web": "npm run dev -w @medforge/web",
+    "dev:api": "npm run dev -w @medforge/api",
+    "build:packages": "npm run build -w @medforge/schemas && npm run build -w @medforge/core && npm run build -w @medforge/providers",
+    "build": "npm run build:packages && npm run build -w @medforge/api && npm run build -w @medforge/web",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "lint": "npm run typecheck",
+    "test:unit": "npm run build:packages && npm run test -w @medforge/schemas && npm run test -w @medforge/core && npm run test -w @medforge/providers && npm run test -w @medforge/web",
+    "test:integration": "npm run build:packages && npm run test -w @medforge/api",
+    "test": "npm run build:packages && npm run test --workspaces --if-present",
+    "examples": "npm run build:packages && tsx examples/study-time-calculator.ts && tsx examples/assessment-scorer.ts",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','apps/web/dist','apps/api/dist','packages/schemas/dist','packages/core/dist','packages/providers/dist']) fs.rmSync(p,{recursive:true,force:true});\""
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.1.14",
-    "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^16.3.0",
-    "@testing-library/user-event": "^14.6.14",
     "@types/node": "^22.14.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^5.0.4",
-    "jsdom": "^26.1.0",
-    "tailwindcss": "^4.1.14",
+    "tsx": "^4.23.15",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }
