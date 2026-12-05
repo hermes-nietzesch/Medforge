@@ -1,3 +1,8 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 export type Screen = 'dashboard' | 'plan' | 'lab' | 'mentor' | 'progress';
 
 export interface TimetableItem {

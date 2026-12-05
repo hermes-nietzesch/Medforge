@@ -1,6 +1,6 @@
 {
   "name": "MedForge AI",
-  "description": "A clinical intelligence framework for medical students and professionals, featuring AI-driven study plans, note analysis, and mentor support.",
+  "description": "Open-source medical education prototype (v0.1.0) showcasing study planning, note analysis, mentorship, and progress tracking UI using demonstration data. Not a clinically validated decision-support system.",
   "requestFramePermissions": [
     "camera",
     "microphone"

@@ -2,7 +2,11 @@ node_modules/
 build/
 dist/
 coverage/
+.vite/
 .DS_Store
+Thumbs.db
 *.log
 .env*
 !.env.example
+*.pem
+*.key
