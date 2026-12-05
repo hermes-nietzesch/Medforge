@@ -36,3 +36,21 @@ Sprint 1 explicitly separates schema validity from AI origin, grounding, and cli
 
 - **Same-Day `StudyPlan` Limitation:** Single-day `00:00`–`23:59` scheduling only (`postingEndTime > postingStartTime`, non-overlapping sessions).
 - **Assessment Scoring Integrity (`@medforge/core`):** `calculateAssessmentScore` rejects duplicate question IDs, unknown `questionId` responses, and invalid `selectedOptionId` selections, while preserving latest-response-wins for valid duplicate responses.
+
+## Sprint 2 Knowledge Engine Contracts (`packages/schemas/src/knowledge.ts`)
+
+| Contract | Purpose | Key Invariants |
+| --- | --- | --- |
+| `DocumentMetadata` | Document title, source format, MIME, byte length, page count, optional license/attribution | `sourceType` (`plain-text` \| `markdown` \| `pdf`), `pageCount >= 1` |
+| `ExtractedPage` | Per-page raw + normalized text and coordinate range | `coordinateSystem: 'utf16-document-normalized'`, `endOffset >= startOffset` |
+| `TextSpan` | Explicit slice range within document or chunk text | `endOffset > startOffset`, explicit `coordinateSystem` |
+| `SourceDocument` | Full normalized educational source with SHA-256 hash | `contentHash` (`64`-char hex), non-empty `pages`, `EducationalMetadata` |
+| `DocumentChunk` | Deterministically sized source-aligned slice | `span` slices `document.normalizedText`, `pageEnd >= pageStart`, `chunkHash` |
+| `EvidenceReference` | Pointer to supporting excerpt | `documentId`, `chunkId`, optional `pageNumber` & `documentHash`, exact `span` & `excerpt` |
+| `MedicalConcept` | Concept metadata with conservative normalized key | `sourceDocumentIds` non-empty, explicit `contentOrigin` |
+| `KnowledgeClaim` | Categorized educational assertion | Rejects `verified-excerpt` without `EvidenceReference[]`; `medicallyReviewed: false`, `clinicallyValidated: false` |
+| `KnowledgeObject` | Bundled source-grounded educational knowledge artifact | `provenance.evidenceSupported` requires at least one verified-excerpt claim |
+| `KnowledgeCollection` | Container grouping documents, chunks, and knowledge objects | Shared `EducationalMetadata` |
+| `RetrievalQuery` & `RetrievalResult` | Bounded BM25 lexical search request & ranked results | `rankingMethod: 'bm25-lexical'`, non-empty `limitations` |
+| `IngestionResult` | Normalized ingestion status envelope | `status` (`ok` \| `ocr_required` \| `rejected`), `privacyFlags` |
+| `KnowledgeValidationResult` | Combined schema + verbatim excerpt check report | `medicallyValidated: false`, `clinicallyValidated: false`, explicit verification note |

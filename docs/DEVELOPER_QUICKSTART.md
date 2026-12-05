@@ -4,7 +4,7 @@ This guide explains how to install dependencies, run the frontend and backend AP
 
 ## Prerequisites
 
-- **Node.js `>=22.12.0`** (Node 22 LTS recommended)
+- **Node.js `>=22.13.0`** (Node 22 LTS recommended)
 - **npm** (bundled with Node.js)
 
 ## 1. Install Dependencies
@@ -16,9 +16,9 @@ npm ci
 npm run build:packages
 ```
 
-> **Note:** Until Sprint 1 is merged into `main`, switch to `feat/ai-provider-integration` after cloning (`git checkout feat/ai-provider-integration`).
+> **Note:** On `feat/medical-knowledge-engine`, all 8 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/knowledge-server`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
 
-## 2. Run the API & Frontend Prototype (Offline Mock Default)
+## 2. Run the API & Frontend Prototype (Offline Mock & Deterministic Defaults)
 
 Start the backend API on `http://127.0.0.1:3001`:
 
@@ -32,7 +32,7 @@ In a second terminal, start the frontend on `http://localhost:3000`:
 npm run dev:web
 ```
 
-Vite proxies `/api/*` requests to `http://127.0.0.1:3001`. In AI Mentor, default execution uses `MockAIProvider` with zero credentials or external calls.
+Vite proxies `/api/*` requests to `http://127.0.0.1:3001`. In AI Mentor, default execution uses `MockAIProvider` (live browser AI execution is disabled). In AI Lab, document ingestion (`Plain Text`, `Markdown`, and text-based `PDF`) and BM25 retrieval run deterministically without AI keys.
 
 ## 3. Run Standalone Developer Examples
 

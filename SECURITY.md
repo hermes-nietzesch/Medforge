@@ -4,9 +4,9 @@
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `0.3.0-dev` (Sprint 1) | Active development (`feat/ai-provider-integration`) | Server-only provider adapters, mock default, authenticated live execution |
-| `0.2.0-dev` (`main`) | Merged Sprint 0.2 baseline | Modular monorepo prototype (Apache-2.0) |
-| `< 0.2.0` | Unsupported | Earlier prototype milestones |
+| `0.4.0-dev` (Sprint 2) | Active development (`feat/medical-knowledge-engine`) | Deterministic knowledge engine, server-only PDF ingestion, Sprint 1 controls merged |
+| `0.3.0-dev` (`main`) | Merged Sprint 1 baseline (`781c6bc`) | Provider-independent AI integration & security closeout (Apache-2.0) |
+| `< 0.3.0` | Unsupported | Earlier prototype milestones |
 
 ## Reporting a Vulnerability
 
@@ -18,12 +18,12 @@ If you discover a security vulnerability, credential leak, or unsafe configurati
 
 MedForge enforces structural separation between browser code and live AI provider credentials:
 
-1. **Dedicated Server-Only Package (`@medforge/providers-server`):** All live SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live exclusively in `packages/providers-server`. `@medforge/providers` contains only shared contracts, `ProviderRegistry`, and the credential-free `MockAIProvider`.
-2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` checks both `resolveId()` and post-resolution `load()` hooks to fail builds immediately on static, dynamic, side-effect, re-export, alias, or relative imports targeting `@medforge/providers-server`, `@medforge/api`, `hono`, `@hono/node-server`, or any live AI SDK (verified via real negative Vite build tests in `apps/web/src/security.test.ts`).
-3. **Runtime Execution Guard (`assertServerRuntime`):** Server-only constructors, `loadProviderConfig`, `createServerProviderRegistry`, `AIOrchestrator`, and adapter `execute()` methods throw `BROWSER_EXECUTION_FORBIDDEN` if executed when `window` or `document` is defined.
+1. **Dedicated Server-Only Packages (`@medforge/providers-server` & `@medforge/knowledge-server`):** Live AI SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live exclusively in `packages/providers-server`; binary PDF parsing (`pdfjs-dist`) and server enrichment live exclusively in `packages/knowledge-server`. `@medforge/providers` and `@medforge/knowledge` stay credential-free and pure TypeScript.
+2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` checks both `resolveId()` and post-resolution `load()` hooks to fail builds immediately on static, dynamic, side-effect, re-export, alias, or relative imports targeting `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/api`, `pdfjs-dist`, `hono`, `@hono/node-server`, or any live AI SDK (verified via real negative Vite build tests in `apps/web/src/security.test.ts`).
+3. **Runtime Execution Guards:** `assertServerRuntime()` and `assertKnowledgeServerRuntime()` throw `BROWSER_EXECUTION_FORBIDDEN` if executed when `window` or `document` is defined.
 4. **Automated Boundary & CI Checks:**
-   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 6 workspaces and `examples/*.ts`.
-   - GitHub Actions CI builds `@medforge/web` with sentinel API keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) and fails if any sentinel or server-only SDK identifier appears in `apps/web/dist/`.
+   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 8 workspaces and `examples/*.ts`.
+   - GitHub Actions CI builds `@medforge/web` with sentinel API keys and fails if any sentinel, AI SDK, `pdfjs-dist`, `@medforge/providers-server`, or `@medforge/knowledge-server` identifier appears in `apps/web/dist/`.
 5. **No `VITE_*` Secrets & No Credentials in Logs/Responses:** API keys are loaded strictly server-side in `loadProviderConfig()`, raw SDK errors are sanitized by `normalizeProviderSdkError()`, and prompts/context/topicIds/responses/keys are never emitted in routine logs or API responses.
 
 ## Backend Execution & Abuse Controls (`@medforge/api` & `@medforge/providers-server`)

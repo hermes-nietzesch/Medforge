@@ -5,7 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 1: Provider-Independent AI Integration (`feat/ai-provider-integration`)
+## [Unreleased] — Sprint 2: Source-Grounded Medical Knowledge Engine (`feat/medical-knowledge-engine`)
+
+### Added
+
+- `@medforge/knowledge`: Pure deterministic medical education knowledge engine (`sha256Hex`, `normalizeEducationalText`, `chunkSourceDocument`, `ingestTextDocument`, `verifyEvidenceReference`, `validateKnowledgeObject`, `extractConceptsDeterministically`, `buildDeterministicKnowledgeObject`, `createUnverifiedClaim`, offline lexical BM25 `retrieveChunks`, and `deduplicateDocuments` / `deduplicateChunks` / `detectDuplicateConcepts`).
+- `@medforge/knowledge-server`: Server-only in-memory Plain Text, Markdown, and text-based PDF ingestion via `pdfjs-dist@6.5.438` (`Apache-2.0`) with magic-header inspection, size/page/character/timeout bounds, `OCR_REQUIRED` scanned-PDF detection, `createSyntheticPdfBytes` helper, and optional `AIOrchestrator` enrichment (`enrichKnowledgeWithOrchestrator`).
+- 14 shared Zod knowledge contracts in `packages/schemas/src/knowledge.ts` (`DocumentMetadata`, `ExtractedPage`, `TextSpan`, `SourceDocument`, `DocumentChunk`, `EvidenceReference`, `MedicalConcept`, `KnowledgeClaim`, `KnowledgeObject`, `KnowledgeCollection`, `RetrievalQuery`, `RetrievalResult`, `IngestionResult`, `KnowledgeValidationResult`) plus `'knowledge-extraction'` provider task support.
+- Stateless backend knowledge endpoints (`POST /api/v1/knowledge/ingest`, `/retrieve`, `/validate`) and interactive AI Lab integration in `@medforge/web` with privacy banners, `2 MB` size checks, BM25 search, cancellation/unmount safety, and optional mock enrichment.
+- Seven offline knowledge examples and synthetic educational fixture `examples/fixtures/acute-cholecystitis-note.md`.
+- Sprint 2 documentation (`docs/KNOWLEDGE_ENGINE.md`, `docs/DOCUMENT_INGESTION.md`, `docs/EVIDENCE_AND_PROVENANCE.md`, `docs/RETRIEVAL_BENCHMARKS.md`, `docs/decisions/0003-source-grounded-knowledge-engine.md`).
+
+### Changed
+
+- Merged Sprint 1 (`feat/ai-provider-integration`) into `main` (`781c6bc`).
+- Extended Vite bundler isolation, `boundaries.test.ts`, negative bundler tests, and CI bundle checks to forbid `@medforge/knowledge-server` and `pdfjs-dist` in `@medforge/web`, and updated root Node baseline to `>=22.13.0` (`0.4.0-dev`).
+
+## [0.3.0-dev] — Sprint 1: Provider-Independent AI Integration (Merged to `main` at `781c6bc`)
 
 ### Added
 

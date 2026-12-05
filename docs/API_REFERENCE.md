@@ -59,3 +59,18 @@ Returns validated JSON including `executionMode` (`"mock"` | `"live"`), `simulat
 ### Error Responses
 
 All errors return `{ "error": StructuredError }` (`400`, `401`, `403`, `408`, `413`, `415`, `429`, `500`, `502`, `503`, `504`) with sanitized messages and zero raw SDK errors or secrets.
+
+## 5. `POST /api/v1/knowledge/ingest`
+
+Statelessly ingests UTF-8 Plain Text, Markdown, or base64-encoded text PDFs purely in memory (never writes files to disk, never stores multi-tenant documents, enforces `AI_MAX_KNOWLEDGE_BODY_BYTES` via streaming `readBoundedJsonBody`, `Content-Type: application/json`, and rate limits).
+
+- **Success (`200 OK`):** `{ "ingestion": IngestionResult, "knowledgeObject": KnowledgeObject, "validation": KnowledgeValidationResult }`.
+- **Rejected / OCR (`422 Unprocessable Entity`):** `{ "ingestion": IngestionResult }` with structured code (`OCR_REQUIRED`, `PDF_ENCRYPTED`, `CORRUPT_PDF`, `INVALID_PDF_SIGNATURE`, `UNSUPPORTED_FILE_SIGNATURE`, `PDF_PAGE_LIMIT_EXCEEDED`, `EXTRACTION_CHAR_LIMIT_EXCEEDED`, `EXTRACTION_TIMEOUT`, `FILE_TOO_LARGE`).
+
+## 6. `POST /api/v1/knowledge/retrieve`
+
+Executes deterministic offline lexical BM25 retrieval (`retrieveChunks`) across supplied validated `documents` (`max 50`) and `chunks` (`max 500`), returning `RetrievalResult` (`200 OK`).
+
+## 7. `POST /api/v1/knowledge/validate`
+
+Deterministically validates a candidate `knowledgeObject` against supplied `documents` (`max 50`) and `chunks` (`max 500`), returning `KnowledgeValidationResult` (`200 OK`) with explicit findings for any fabricated document ID, chunk mismatch, or altered excerpt.
