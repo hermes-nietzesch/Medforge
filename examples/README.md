@@ -1,6 +1,6 @@
 # MedForge Developer Examples
 
-These standalone TypeScript examples demonstrate that `@medforge/schemas` and `@medforge/core` work independently of the React frontend and without any AI provider credentials or network calls.
+These standalone TypeScript examples demonstrate MedForge packages running independently of the React frontend.
 
 All data in these examples is synthetic educational data.
 
@@ -13,26 +13,36 @@ npm ci
 npm run build:packages
 ```
 
-## Run All Examples
+## Run All Offline Examples (No Credentials Required)
 
 ```bash
 npm run examples
 ```
 
+This executes all five offline examples:
+
+1. `examples/study-time-calculator.ts` — normalizes synthetic study topics and computes free study blocks via `@medforge/core`.
+2. `examples/assessment-scorer.ts` — validates synthetic MCQs and learner responses via `@medforge/schemas` and computes score breakdowns via `@medforge/core`.
+3. `examples/provider-mock-execution.ts` — executes `MockAIProvider` offline via `@medforge/providers`.
+4. `examples/provider-registry-selection.ts` — demonstrates `ProviderRegistry` discovery and explicit resolution with no silent cross-provider fallback.
+5. `examples/provider-errors-and-cancellation.ts` — demonstrates `AbortSignal` cancellation and `StructuredError` validation failures.
+
 ## Run Individual Examples
 
-1. **Study Time Calculator (`examples/study-time-calculator.ts`):**
+```bash
+npx tsx examples/study-time-calculator.ts
+npx tsx examples/assessment-scorer.ts
+npx tsx examples/provider-mock-execution.ts
+npx tsx examples/provider-registry-selection.ts
+npx tsx examples/provider-errors-and-cancellation.ts
+```
 
-   Normalizes synthetic medical study topics and calculates available study blocks around clinical posting commitments.
+## Optional Live Server-Side Example (Explicit Opt-In)
 
-   ```bash
-   npx tsx examples/study-time-calculator.ts
-   ```
+`examples/provider-live-server-execution.ts` never sends network requests unless `ENABLE_LIVE_AI=true`, `AI_PROVIDER` (`anthropic`, `gemini`, or `openai`), and the corresponding server-side API key + model are explicitly supplied:
 
-2. **Assessment Validator & Scorer (`examples/assessment-scorer.ts`):**
+```bash
+ENABLE_LIVE_AI=true AI_PROVIDER=openai OPENAI_API_KEY=... OPENAI_MODEL=gpt-4.1-mini npx tsx examples/provider-live-server-execution.ts
+```
 
-   Validates synthetic multiple-choice questions and learner responses against `@medforge/schemas` and computes the deterministic score breakdown via `@medforge/core`.
-
-   ```bash
-   npx tsx examples/assessment-scorer.ts
-   ```
+Running it without live opt-in exits cleanly with `executed: false` and safe availability metadata.
