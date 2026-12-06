@@ -8,7 +8,9 @@ import {
   KnowledgeGapSchema,
   LearnerKnowledgeState,
   LearningGraph,
+  MasteryEvidence,
 } from '@medforge/schemas';
+import {buildDistractorIdentityKey} from './itemIdentity.js';
 import {evaluatePrerequisiteReadiness} from './learningGraph.js';
 import {round4} from './mastery.js';
 
@@ -24,12 +26,14 @@ const GAP_LIMITATION_BASE =
 /**
  * Deterministic knowledge-gap analysis across all 8 distinct gap categories:
  * - insufficient-evidence
- * - consistently-weak
+ * - consistently-weak (requires >= 2 meaningful effectiveWeight > 0 observations)
  * - missing-prerequisite
- * - repeated-misconception (requires >= 2 repeated distractor/concept error observations)
+ * - repeated-misconception (namespaces distractor by itemContentVersion + optionId,
+ *   excludes zero-weight observations, distinguishes single-item repeats from cross-question
+ *   conceptual misunderstandings)
  * - review-overdue
  * - pending-manual-grading
- * - conflicting-observations
+ * - conflicting-observations (uses meaningful effectiveWeight > 0 observations only)
  * - unavailable-materials
  */
 export function detectKnowledgeGaps(
@@ -38,7 +42,12 @@ export function detectKnowledgeGaps(
 ): KnowledgeGap[] {
   const nowMs = (options.now ?? (() => new Date()))().getTime();
   const gaps: KnowledgeGap[] = [];
-  const activeEvidence = state.evidenceRecords.filter((e) => !e.supersededByEvidenceId);
+  const activeEvidence = state.evidenceRecords.filter(
+    (e) =>
+      !e.supersededByEvidenceId &&
+      !e.isImportedUnverified &&
+      e.responseOutcome === 'answered',
+  );
   const availableResources = options.availableResourceTopicIds
     ? new Set(options.availableResourceTopicIds)
     : undefined;
@@ -46,7 +55,9 @@ export function detectKnowledgeGaps(
   // 1. Topic-level gaps
   for (const topic of Object.values(state.topicStates)) {
     const topicEvidence = activeEvidence.filter((e) => e.topicId === topic.topicId);
-    const evIds = topicEvidence.map((e) => e.evidenceId);
+    // Meaningful observations exclude zero-weight repeated exposures
+    const meaningfulEvidence = topicEvidence.filter((e) => e.effectiveWeight > 0);
+    const evIds = meaningfulEvidence.map((e) => e.evidenceId);
 
     // 1a. Pending manual grading
     if (topic.pendingEvaluationCount > 0) {
@@ -78,13 +89,15 @@ export function detectKnowledgeGaps(
           category: 'insufficient-evidence',
           supportingEvidenceIds: evIds,
           evidenceSufficiency: topic.evidenceSufficiency,
-          priority: topic.observationCount === 0 ? 0.55 : 0.5,
+          priority: topic.effectiveObservationCount === 0 ? 0.55 : 0.5,
           recommendedNextAction:
-            topic.observationCount === 0 ? 'introduce-foundational-material' : 'attempt-mcq-set',
+            topic.effectiveObservationCount === 0
+              ? 'introduce-foundational-material'
+              : 'attempt-mcq-set',
           explanation:
-            topic.observationCount === 0
-              ? `Topic "${topic.topicId}" has no assessment observations yet; mastery remains unknown rather than zero.`
-              : `Topic "${topic.topicId}" has only ${topic.observationCount} observation(s) (effective weight ${topic.effectiveObservationWeight}), below the sufficiency threshold (${state.policy.sufficientObservationThreshold}).`,
+            topic.effectiveObservationCount === 0
+              ? `Topic "${topic.topicId}" has no meaningful assessment observations yet; mastery remains unknown rather than zero.`
+              : `Topic "${topic.topicId}" has only ${topic.effectiveObservationCount} effective observation(s) (weight ${topic.effectiveObservationWeight}, distinct items ${topic.distinctItemCount}), below the sufficiency threshold (${state.policy.sufficientObservationThreshold}).`,
           limitations: [
             GAP_LIMITATION_BASE,
             'Absence of assessment evidence does not imply lack of learner knowledge.',
@@ -93,9 +106,9 @@ export function detectKnowledgeGaps(
       );
     }
 
-    // 1c. Consistently weak performance (requires at least emerging/sufficient evidence >= 2 observations)
+    // 1c. Consistently weak performance (requires >= 2 meaningful effectiveWeight > 0 observations)
     if (
-      topic.observationCount >= 2 &&
+      meaningfulEvidence.length >= 2 &&
       topic.estimatedMastery !== null &&
       topic.estimatedMastery < 0.5
     ) {
@@ -110,16 +123,16 @@ export function detectKnowledgeGaps(
           evidenceSufficiency: topic.evidenceSufficiency,
           priority: round4(Math.min(1, 0.9 - topic.estimatedMastery * 0.5)),
           recommendedNextAction: 'reassess-weak-topic',
-          explanation: `Estimated mastery for "${topic.topicId}" is ${Math.round(topic.estimatedMastery * 100)}% across ${topic.observationCount} observation(s) (uncertainty ±${Math.round(topic.uncertainty * 100)}%).`,
+          explanation: `Estimated mastery for "${topic.topicId}" is ${Math.round(topic.estimatedMastery * 100)}% across ${meaningfulEvidence.length} meaningful observation(s) (${topic.distinctItemCount} distinct item(s), uncertainty ±${Math.round(topic.uncertainty * 100)}%).`,
           limitations: [GAP_LIMITATION_BASE],
         }),
       );
     }
 
-    // 1d. Conflicting observations (both high >=0.8 and low <=0.2 scores across >=2 observations)
-    if (topicEvidence.length >= 2) {
-      const hasHigh = topicEvidence.some((e) => e.normalizedScore >= 0.8);
-      const hasLow = topicEvidence.some((e) => e.normalizedScore <= 0.2);
+    // 1d. Conflicting observations (requires >= 2 meaningful observations with both high >=0.8 and low <=0.2)
+    if (meaningfulEvidence.length >= 2) {
+      const hasHigh = meaningfulEvidence.some((e) => e.normalizedScore >= 0.8);
+      const hasLow = meaningfulEvidence.some((e) => e.normalizedScore <= 0.2);
       if (hasHigh && hasLow) {
         gaps.push(
           KnowledgeGapSchema.parse({
@@ -132,7 +145,7 @@ export function detectKnowledgeGaps(
             evidenceSufficiency: topic.evidenceSufficiency,
             priority: 0.62,
             recommendedNextAction: 'review-existing-topic',
-            explanation: `Topic "${topic.topicId}" shows mixed high and low assessment outcomes across ${topicEvidence.length} observations; targeted concept review is suggested.`,
+            explanation: `Topic "${topic.topicId}" shows mixed high and low assessment outcomes across ${meaningfulEvidence.length} meaningful observations; targeted concept review is suggested.`,
             limitations: [
               GAP_LIMITATION_BASE,
               'Mixed scores may reflect distinct sub-concepts or item difficulty differences rather than unstable recall.',
@@ -142,32 +155,76 @@ export function detectKnowledgeGaps(
       }
     }
 
-    // 1e. Repeated misconception (only when >= 2 incorrect MCQ observations select the exact same distractor)
-    const distractorCounts = new Map<string, string[]>();
-    for (const ev of topicEvidence) {
+    // 1e. Repeated misconception:
+    // - Namespaces distractor identity strictly by (itemContentVersion, selectedDistractorId)
+    //   so identical option IDs like "opt-b" on unrelated questions NEVER collide.
+    // - Excludes zero-weight repeated exposures from stronger inference.
+    // - Distinguishes repeated error on a single question vs cross-question conceptual error.
+    const byNamespacedDistractor = new Map<string, MasteryEvidence[]>();
+    const incorrectByConcept = new Map<string, MasteryEvidence[]>();
+
+    for (const ev of meaningfulEvidence) {
       if (ev.selectedDistractorId) {
-        const list = distractorCounts.get(ev.selectedDistractorId) ?? [];
-        list.push(ev.evidenceId);
-        distractorCounts.set(ev.selectedDistractorId, list);
+        const contentVersion = ev.itemContentVersion ?? ev.itemVersion;
+        const nsKey =
+          ev.distractorIdentityKey ??
+          buildDistractorIdentityKey(contentVersion, ev.selectedDistractorId);
+        const list = byNamespacedDistractor.get(nsKey) ?? [];
+        list.push(ev);
+        byNamespacedDistractor.set(nsKey, list);
+      }
+      if (ev.isCorrect === false && ev.conceptIds.length > 0) {
+        for (const cid of ev.conceptIds) {
+          const list = incorrectByConcept.get(cid) ?? [];
+          list.push(ev);
+          incorrectByConcept.set(cid, list);
+        }
       }
     }
-    for (const [distractorId, matchingIds] of distractorCounts.entries()) {
-      if (matchingIds.length >= 2) {
+
+    for (const [nsKey, matching] of byNamespacedDistractor.entries()) {
+      if (matching.length >= 2) {
+        const sample = matching[0]!;
         gaps.push(
           KnowledgeGapSchema.parse({
-            id: `gap-misconception-${topic.topicId}-${distractorId}`,
+            id: `gap-misconception-${topic.topicId}-${nsKey}`,
             targetKind: 'topic',
             targetId: topic.topicId,
             specialty: topic.specialty,
             category: 'repeated-misconception',
-            supportingEvidenceIds: matchingIds,
+            supportingEvidenceIds: matching.map((m) => m.evidenceId),
             evidenceSufficiency: topic.evidenceSufficiency,
-            priority: 0.82,
+            priority: 0.76,
             recommendedNextAction: 'review-existing-topic',
-            explanation: `Distractor "${distractorId}" was selected ${matchingIds.length} times on topic "${topic.topicId}", suggesting a possible recurring misconception.`,
+            explanation: `Option "${sample.selectedDistractorId}" on item content version "${sample.itemContentVersion ?? sample.itemVersion}" was selected incorrectly ${matching.length} times (single-question repeated error pattern; does not automatically establish a broad conceptual misconception).`,
             limitations: [
               GAP_LIMITATION_BASE,
-              'Repeated distractor selection is an observational pattern and must be verified with an educator or source text.',
+              'Repeated distractor selection on the same item is narrower than cross-question conceptual misunderstanding and requires educator or source verification.',
+            ],
+          }),
+        );
+      }
+    }
+
+    // Cross-question conceptual misunderstanding: >= 2 distinct questions targeting the same concept answered incorrectly
+    for (const [conceptId, matching] of incorrectByConcept.entries()) {
+      const distinctQuestions = new Set(matching.map((m) => m.exposureGroupKey ?? m.itemId));
+      if (distinctQuestions.size >= 2) {
+        gaps.push(
+          KnowledgeGapSchema.parse({
+            id: `gap-concept-misconception-${topic.topicId}-${conceptId}`,
+            targetKind: 'concept',
+            targetId: conceptId,
+            specialty: topic.specialty,
+            category: 'repeated-misconception',
+            supportingEvidenceIds: matching.map((m) => m.evidenceId),
+            evidenceSufficiency: topic.evidenceSufficiency,
+            priority: 0.84,
+            recommendedNextAction: 'review-existing-topic',
+            explanation: `Concept "${conceptId}" was missed across ${distinctQuestions.size} distinct questions in topic "${topic.topicId}", suggesting a cross-question conceptual misunderstanding.`,
+            limitations: [
+              GAP_LIMITATION_BASE,
+              'Cross-question error patterns are heuristic educational indicators and must be confirmed with source material or an educator.',
             ],
           }),
         );

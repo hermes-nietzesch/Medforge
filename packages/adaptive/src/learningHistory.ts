@@ -12,15 +12,148 @@ import {
   LearningEventSchema,
   LearningHistory,
   LearningHistorySchema,
+  MasteryEvidence,
   MasteryEvidenceSchema,
+  ReviewCard,
+  ReviewCardSchema,
+  ReviewEvent,
+  ReviewEventSchema,
 } from '@medforge/schemas';
 import {recomputeLearnerMasteryStates} from './evidenceUpdates.js';
 import {createLearnerKnowledgeState} from './learnerModel.js';
-import {recordReviewEvent} from './spacedRepetition.js';
+import {round4} from './mastery.js';
+import {createInitialReviewState, recordReviewEvent} from './spacedRepetition.js';
+
+export interface ImportHistoryBounds {
+  maxEvents?: number;
+  maxEvidenceRecords?: number;
+  maxReviewCards?: number;
+  maxReviewEvents?: number;
+  maxMasteryUpdates?: number;
+}
+
+const DEFAULT_IMPORT_BOUNDS: Required<ImportHistoryBounds> = {
+  maxEvents: 1_000,
+  maxEvidenceRecords: 1_000,
+  maxReviewCards: 500,
+  maxReviewEvents: 2_000,
+  maxMasteryUpdates: 2_000,
+};
+
+function compareIso(a: string, b: string): number {
+  const diff = Date.parse(a) - Date.parse(b);
+  return diff !== 0 ? diff : a.localeCompare(b);
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * Validates evidence identity, score/mark consistency, and supersession chains.
+ * Rejects circular, missing, or conflicting supersession references and conflicting
+ * duplicate evidence IDs.
+ */
+function validateEvidenceCollection(records: readonly MasteryEvidence[]): MasteryEvidence[] {
+  const byId = new Map<string, MasteryEvidence>();
+  const unique: MasteryEvidence[] = [];
+
+  for (const raw of records) {
+    const ev = MasteryEvidenceSchema.parse(raw);
+
+    // Reject inconsistent normalizedScore vs marksAwarded/marksAvailable
+    const expectedNormalized = round4(
+      Math.min(1, Math.max(0, ev.marksAwarded / ev.marksAvailable)),
+    );
+    if (Math.abs(ev.normalizedScore - expectedNormalized) > 0.01) {
+      throw new Error(
+        `Evidence "${ev.evidenceId}" has inconsistent normalizedScore (${ev.normalizedScore}) vs marksAwarded/marksAvailable (${ev.marksAwarded}/${ev.marksAvailable} = ${expectedNormalized}).`,
+      );
+    }
+
+    const existing = byId.get(ev.evidenceId);
+    if (existing) {
+      if (stableJson(existing) !== stableJson(ev)) {
+        throw new Error(
+          `Conflicting duplicate evidence identifier "${ev.evidenceId}" detected during validation/replay.`,
+        );
+      }
+      continue;
+    }
+    byId.set(ev.evidenceId, ev);
+    unique.push(ev);
+  }
+
+  // Validate supersession links: no missing targets, no self-supersession, no cycles
+  for (const ev of unique) {
+    if (ev.supersedesEvidenceId) {
+      if (ev.supersedesEvidenceId === ev.evidenceId) {
+        throw new Error(`Circular self-supersession detected on evidence "${ev.evidenceId}".`);
+      }
+      const target = byId.get(ev.supersedesEvidenceId);
+      if (!target) {
+        throw new Error(
+          `Evidence "${ev.evidenceId}" references missing supersedesEvidenceId "${ev.supersedesEvidenceId}".`,
+        );
+      }
+      if (target.attemptId !== ev.attemptId || target.itemId !== ev.itemId) {
+        throw new Error(
+          `Evidence "${ev.evidenceId}" cannot supersede "${target.evidenceId}" from a different attempt/item.`,
+        );
+      }
+    }
+    if (ev.supersededByEvidenceId) {
+      if (ev.supersededByEvidenceId === ev.evidenceId) {
+        throw new Error(`Circular self-supersession detected on evidence "${ev.evidenceId}".`);
+      }
+      const newer = byId.get(ev.supersededByEvidenceId);
+      if (!newer) {
+        throw new Error(
+          `Evidence "${ev.evidenceId}" references missing supersededByEvidenceId "${ev.supersededByEvidenceId}".`,
+        );
+      }
+      if (newer.attemptId !== ev.attemptId || newer.itemId !== ev.itemId) {
+        throw new Error(
+          `Evidence "${ev.evidenceId}" supersededByEvidenceId "${newer.evidenceId}" mismatches attempt/item.`,
+        );
+      }
+    }
+  }
+
+  // Detect any cycle in supersession chains
+  for (const ev of unique) {
+    const visited = new Set<string>([ev.evidenceId]);
+    let curr: MasteryEvidence | undefined = ev;
+    while (curr?.supersededByEvidenceId) {
+      if (visited.has(curr.supersededByEvidenceId)) {
+        throw new Error(
+          `Circular supersession chain detected involving evidence "${curr.supersededByEvidenceId}".`,
+        );
+      }
+      visited.add(curr.supersededByEvidenceId);
+      curr = byId.get(curr.supersededByEvidenceId);
+    }
+  }
+
+  // Validate item content-version consistency for identical (attemptId, itemId, revisionSequence)
+  const slotMap = new Map<string, MasteryEvidence>();
+  for (const ev of unique) {
+    const slotKey = JSON.stringify([ev.attemptId, ev.itemId, ev.revisionSequence ?? 0]);
+    const prior = slotMap.get(slotKey);
+    if (prior && prior.evidenceId !== ev.evidenceId) {
+      throw new Error(
+        `Conflicting evidence records "${prior.evidenceId}" and "${ev.evidenceId}" share the same (attemptId, itemId, revisionSequence).`,
+      );
+    }
+    slotMap.set(slotKey, ev);
+  }
+
+  return unique;
+}
 
 /**
  * Appends a validated LearningEvent to LearnerKnowledgeState deterministically.
- * - Rejects duplicate `eventId` (or ignores if `onDuplicate: 'ignore'`).
+ * - Rejects conflicting duplicate `eventId`.
  * - Passive learner actions (e.g., `material-viewed`) NEVER increase mastery.
  * - `learning-objective-introduced` / `study-session-completed` can transition an
  *   unassessed topic to `'introduced'` while preserving `estimatedMastery: null`.
@@ -37,7 +170,15 @@ export function appendLearningEvent(
     );
   }
 
-  if (state.events.some((e) => e.eventId === event.eventId)) {
+  const existing = state.events.find((e) => e.eventId === event.eventId);
+  if (existing) {
+    if (
+      existing.eventType !== event.eventType ||
+      Date.parse(existing.occurredAt) !== Date.parse(event.occurredAt) ||
+      existing.topicId !== event.topicId
+    ) {
+      throw new Error(`Conflicting duplicate learning event identifier "${event.eventId}" rejected.`);
+    }
     if ((options.onDuplicate ?? 'reject') === 'reject') {
       throw new Error(`Duplicate learning event identifier "${event.eventId}" rejected.`);
     }
@@ -59,11 +200,10 @@ export function appendLearningEvent(
 
   const next = structuredClone(state);
   next.events.push(sanitizedEvent);
-  next.events.sort((a, b) =>
-    a.occurredAt === b.occurredAt
-      ? a.eventId.localeCompare(b.eventId)
-      : a.occurredAt.localeCompare(b.occurredAt),
-  );
+  next.events.sort((a, b) => {
+    const cmp = compareIso(a.occurredAt, b.occurredAt);
+    return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
+  });
 
   // Ensure topic exists if introduced via study/objective event (mastery remains null!)
   if (
@@ -81,10 +221,14 @@ export function appendLearningEvent(
       alpha: next.policy.priorAlpha,
       beta: next.policy.priorBeta,
       observationCount: 0,
+      effectiveObservationCount: 0,
+      distinctItemCount: 0,
       effectiveObservationWeight: 0,
       correctCount: 0,
       incorrectCount: 0,
       partialCreditCount: 0,
+      unansweredCount: 0,
+      deliberateOmissionCount: 0,
       pendingEvaluationCount: 0,
       administeredObservationCount: 0,
       practiceObservationCount: 0,
@@ -102,6 +246,12 @@ export function appendLearningEvent(
   return {state: recomputed, duplicate: false};
 }
 
+/**
+ * Exports a complete, self-contained LearningHistory including profile snapshot,
+ * initial topic definitions, review card definitions, review events, pending manual
+ * evaluation keys, unanswered item keys, prerequisite overrides, and evidence records
+ * so full deterministic round-trip replay is possible from scratch.
+ */
 export function exportLearningHistory(
   state: LearnerKnowledgeState,
   options: {
@@ -110,26 +260,42 @@ export function exportLearningHistory(
   } = {},
 ): LearningHistory {
   const reviewEvents = Object.values(state.reviewStates).flatMap((r) => r.history);
+  const reviewCards: ReviewCard[] = Object.values(state.reviewCards);
+
+  const initialTopics = Object.values(state.topicStates).map((t) => ({
+    topicId: t.topicId,
+    specialty: t.specialty,
+    status: (t.status === 'not-introduced'
+      ? 'not-introduced'
+      : t.status === 'introduced'
+        ? 'introduced'
+        : 'unknown') as 'unknown' | 'not-introduced' | 'introduced',
+  }));
+
   return LearningHistorySchema.parse({
     learnerId: state.learnerId,
+    profileSnapshot: structuredClone(state.profile),
+    initialTopics,
+    reviewCards: structuredClone(reviewCards),
     events: structuredClone(state.events),
     evidenceRecords: structuredClone(state.evidenceRecords),
     masteryUpdates: structuredClone(state.masteryUpdates),
     reviewEvents: structuredClone(reviewEvents),
+    pendingManualEvaluationKeys: [...state.pendingManualEvaluationKeys],
+    unansweredItemKeys: [...state.unansweredItemKeys],
+    prerequisiteOverrideNodeIds: [...state.prerequisiteOverrideNodeIds],
     exportedAt: (options.now ?? (() => new Date()))().toISOString(),
     provenanceClass: options.provenanceClass ?? 'local-prototype',
   });
 }
 
 /**
- * Replays a validated LearningHistory deterministically from scratch (handling
- * out-of-order events and deduplicating repeated IDs), recomputing all topic/concept
- * mastery states rather than trusting externally cached mastery numbers.
- *
- * When `treatImportedAsPracticeOnly` is true (default for untrusted external imports),
- * imported evidence records are explicitly tagged `assessmentMode: 'practice'` and
- * `evidenceOrigin: 'imported-practice-record'` so external imports cannot forge
- * authoritative administered evidence.
+ * Trusted deterministic replay of a complete LearningHistory from scratch.
+ * - Reconstructs profile creation metadata, initial topics, topic/concept states,
+ *   pending manual evaluation states, unanswered stats, review cards, and review states.
+ * - Validates evidence supersession chains and rejects circular/missing/conflicting IDs.
+ * - Rejects missing review card definitions rather than silently discarding review events.
+ * - Rejects duplicate review event IDs reused across different cards.
  */
 export function replayLearningHistory(
   profile: LearnerProfile,
@@ -147,70 +313,310 @@ export function replayLearningHistory(
     );
   }
 
+  const effectiveProfile = history.profileSnapshot
+    ? {
+        ...profile,
+        createdAt: history.profileSnapshot.createdAt,
+        displayLabel: history.profileSnapshot.displayLabel,
+        trainingStage: history.profileSnapshot.trainingStage,
+        targetSpecialties: history.profileSnapshot.targetSpecialties,
+        preferences: history.profileSnapshot.preferences,
+      }
+    : profile;
+
   const nowFn = options.now ?? (() => new Date());
+  const createdClock = () => new Date(effectiveProfile.createdAt);
+
   let state = createLearnerKnowledgeState({
-    learnerId: profile.id,
-    displayLabel: profile.displayLabel,
-    trainingStage: profile.trainingStage,
-    targetSpecialties: profile.targetSpecialties,
-    preferences: profile.preferences,
+    learnerId: effectiveProfile.id,
+    displayLabel: effectiveProfile.displayLabel,
+    trainingStage: effectiveProfile.trainingStage,
+    targetSpecialties: effectiveProfile.targetSpecialties,
+    preferences: effectiveProfile.preferences,
     policy,
-    now: nowFn,
+    initialTopics: history.initialTopics.map((t) => ({
+      topicId: t.topicId,
+      specialty: t.specialty,
+      status: t.status === 'not-introduced' ? 'not-introduced' : 'unknown',
+    })),
+    now: createdClock,
   });
 
-  // Sort & deduplicate events chronologically
-  const seenEvents = new Set<string>();
-  const sortedEvents = [...history.events].sort((a, b) =>
-    a.occurredAt === b.occurredAt
-      ? a.eventId.localeCompare(b.eventId)
-      : a.occurredAt.localeCompare(b.occurredAt),
-  );
+  // Restore introduced status if explicitly recorded in initialTopics
+  for (const t of history.initialTopics) {
+    if (t.status === 'introduced' && state.topicStates[t.topicId]) {
+      state.topicStates[t.topicId]!.status = 'introduced';
+    }
+  }
+
+  // Restore pending manual evaluations, unanswered items, and prerequisite overrides
+  state.pendingManualEvaluationKeys = [...history.pendingManualEvaluationKeys];
+  state.unansweredItemKeys = [...history.unansweredItemKeys];
+  state.prerequisiteOverrideNodeIds = [...history.prerequisiteOverrideNodeIds];
+
+  // Validate and sort learning events chronologically (reject conflicting duplicates)
+  const seenEvents = new Map<string, LearningEvent>();
+  const sortedEvents = [...history.events].sort((a, b) => {
+    const cmp = compareIso(a.occurredAt, b.occurredAt);
+    return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
+  });
   for (const ev of sortedEvents) {
-    if (seenEvents.has(ev.eventId)) continue;
-    seenEvents.add(ev.eventId);
+    const prev = seenEvents.get(ev.eventId);
+    if (prev) {
+      if (stableJson(prev) !== stableJson(ev)) {
+        throw new Error(
+          `Conflicting duplicate learning event identifier "${ev.eventId}" during replay.`,
+        );
+      }
+      continue;
+    }
+    seenEvents.set(ev.eventId, ev);
     state = appendLearningEvent(state, ev, {onDuplicate: 'ignore', now: nowFn}).state;
   }
 
-  // Sort & deduplicate evidence records chronologically
-  const seenEvidence = new Set<string>();
-  const sortedEvidence = [...history.evidenceRecords].sort((a, b) =>
-    a.observedAt === b.observedAt
-      ? a.evidenceId.localeCompare(b.evidenceId)
-      : a.observedAt.localeCompare(b.observedAt),
-  );
+  // Validate and sort evidence records chronologically
+  const validatedEvidence = validateEvidenceCollection(history.evidenceRecords);
+  const sortedEvidence = [...validatedEvidence].sort((a, b) => {
+    const cmp = compareIso(a.observedAt, b.observedAt);
+    return cmp !== 0 ? cmp : a.evidenceId.localeCompare(b.evidenceId);
+  });
+
   const sanitizeToPractice = options.treatImportedAsPracticeOnly === true;
   for (const ev of sortedEvidence) {
-    if (seenEvidence.has(ev.evidenceId)) continue;
-    seenEvidence.add(ev.evidenceId);
     const normalized = MasteryEvidenceSchema.parse(
       sanitizeToPractice
         ? {
             ...ev,
             assessmentMode: 'practice',
             evidenceOrigin: 'imported-practice-record',
+            contentOrigin: ev.contentOrigin === 'source-extracted' ? 'synthetic' : ev.contentOrigin,
+            reviewStatus: 'review-required',
+            isImportedUnverified: true,
           }
         : ev,
     );
-    state.evidenceRecords.push(normalized);
+    if (sanitizeToPractice) {
+      state.importedPracticeEvidenceRecords.push(normalized);
+    } else {
+      state.evidenceRecords.push(normalized);
+    }
   }
 
-  // Replay review events chronologically if present
-  const sortedReviews = [...history.reviewEvents].sort((a, b) =>
-    a.reviewedAt === b.reviewedAt
-      ? a.eventId.localeCompare(b.eventId)
-      : a.reviewedAt.localeCompare(b.reviewedAt),
-  );
-  for (const revEv of sortedReviews) {
-    const existing = state.reviewStates[revEv.cardId];
-    if (existing) {
-      state.reviewStates[revEv.cardId] = recordReviewEvent(existing, revEv, {
-        policy: state.policy,
-        onDuplicate: 'ignore',
-      }).state;
+  // Reconstruct review cards and review states from scratch
+  const cardMap = new Map<string, ReviewCard>();
+  for (const rawCard of history.reviewCards) {
+    const card = ReviewCardSchema.parse(rawCard);
+    const existing = cardMap.get(card.id);
+    if (existing && stableJson(existing) !== stableJson(card)) {
+      throw new Error(`Conflicting duplicate review card definition "${card.id}" during replay.`);
     }
+    cardMap.set(card.id, card);
+    state.reviewCards[card.id] = card;
+    state.reviewStates[card.id] = createInitialReviewState(card, () => new Date(card.createdAt));
+  }
+
+  // Replay review events chronologically; NEVER silently discard events with missing cards
+  const globalReviewEventById = new Map<string, ReviewEvent>();
+  const sortedReviews = [...history.reviewEvents].sort((a, b) => {
+    const cmp = compareIso(a.reviewedAt, b.reviewedAt);
+    return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
+  });
+  for (const rawRevEv of sortedReviews) {
+    const revEv = ReviewEventSchema.parse(rawRevEv);
+    const prevGlobal = globalReviewEventById.get(revEv.eventId);
+    if (prevGlobal) {
+      if (stableJson(prevGlobal) !== stableJson(revEv)) {
+        throw new Error(
+          `Conflicting or cross-card duplicate review event identifier "${revEv.eventId}" during replay.`,
+        );
+      }
+      continue;
+    }
+    globalReviewEventById.set(revEv.eventId, revEv);
+
+    const existingState = state.reviewStates[revEv.cardId];
+    if (!existingState) {
+      throw new Error(
+        `Missing review card definition for cardId "${revEv.cardId}" referenced by review event "${revEv.eventId}". Cannot silently discard review history.`,
+      );
+    }
+    state.reviewStates[revEv.cardId] = recordReviewEvent(existingState, revEv, {
+      policy: state.policy,
+      onDuplicate: 'ignore',
+    }).state;
+  }
+
+  // Preserve masteryUpdates audit log when not untrusted import
+  if (!sanitizeToPractice) {
+    state.masteryUpdates = structuredClone(history.masteryUpdates);
   }
 
   return LearnerKnowledgeStateSchema.parse(
     recomputeLearnerMasteryStates(state, nowFn().toISOString()),
   );
+}
+
+/**
+ * Untrusted external practice-history import (strictly separate from trusted server replay).
+ * - Independently bounds events, evidenceRecords, reviewCards, reviewEvents, and masteryUpdates.
+ * - Rejects inconsistent normalized scores / marks and conflicting duplicates.
+ * - Prevents overwriting existing authoritative evidence unless `confirmOverwriteAuthoritative` is true.
+ * - Quarantines unverified imported evidence into `importedPracticeEvidenceRecords`
+ *   (`isImportedUnverified: true`, `evidenceOrigin: 'imported-practice-record'`,
+ *   `reviewStatus: 'review-required'`) so it NEVER inflates authoritative mastery estimates.
+ * - Downgrades imported review events to `outcomeOrigin: 'self-reported-recall'`.
+ */
+export function importUntrustedPracticeHistory(
+  existingState: LearnerKnowledgeState,
+  rawHistory: LearningHistory,
+  options: {
+    bounds?: ImportHistoryBounds;
+    confirmOverwriteAuthoritative?: boolean;
+    now?: () => Date;
+  } = {},
+): {
+  state: LearnerKnowledgeState;
+  importedPracticeEvidenceCount: number;
+  importedReviewCount: number;
+} {
+  const bounds = {...DEFAULT_IMPORT_BOUNDS, ...(options.bounds ?? {})};
+  const history = LearningHistorySchema.parse(rawHistory);
+
+  if (history.learnerId !== existingState.learnerId) {
+    throw new Error(
+      `Imported history learnerId "${history.learnerId}" does not match target learner "${existingState.learnerId}".`,
+    );
+  }
+
+  // Independent structural size bounds so oversized arrays cannot bypass event limits
+  if (history.events.length > bounds.maxEvents) {
+    throw new Error(
+      `Imported events count (${history.events.length}) exceeds maximum allowed (${bounds.maxEvents}).`,
+    );
+  }
+  if (history.evidenceRecords.length > bounds.maxEvidenceRecords) {
+    throw new Error(
+      `Imported evidenceRecords count (${history.evidenceRecords.length}) exceeds maximum allowed (${bounds.maxEvidenceRecords}).`,
+    );
+  }
+  if (history.reviewCards.length > bounds.maxReviewCards) {
+    throw new Error(
+      `Imported reviewCards count (${history.reviewCards.length}) exceeds maximum allowed (${bounds.maxReviewCards}).`,
+    );
+  }
+  if (history.reviewEvents.length > bounds.maxReviewEvents) {
+    throw new Error(
+      `Imported reviewEvents count (${history.reviewEvents.length}) exceeds maximum allowed (${bounds.maxReviewEvents}).`,
+    );
+  }
+  if (history.masteryUpdates.length > bounds.maxMasteryUpdates) {
+    throw new Error(
+      `Imported masteryUpdates count (${history.masteryUpdates.length}) exceeds maximum allowed (${bounds.maxMasteryUpdates}).`,
+    );
+  }
+
+  if (existingState.evidenceRecords.length > 0 && !options.confirmOverwriteAuthoritative) {
+    throw new Error(
+      'Importing external history into a learner profile with existing authoritative evidence requires explicit confirmOverwriteAuthoritative=true (authoritative evidence is preserved separately).',
+    );
+  }
+
+  const nowFn = options.now ?? (() => new Date());
+  const validatedEvidence = validateEvidenceCollection(history.evidenceRecords);
+
+  const next = structuredClone(existingState);
+
+  // Quarantine imported evidence into importedPracticeEvidenceRecords; never promote to authoritative
+  const existingImportedIds = new Set(
+    next.importedPracticeEvidenceRecords.map((e) => e.evidenceId),
+  );
+  let importedPracticeEvidenceCount = 0;
+  for (const ev of validatedEvidence) {
+    if (existingImportedIds.has(ev.evidenceId)) continue;
+    const sanitized = MasteryEvidenceSchema.parse({
+      ...ev,
+      assessmentMode: 'practice',
+      evidenceOrigin: 'imported-practice-record',
+      contentOrigin: ev.contentOrigin === 'source-extracted' ? 'synthetic' : ev.contentOrigin,
+      reviewStatus: 'review-required',
+      isImportedUnverified: true,
+    });
+    next.importedPracticeEvidenceRecords.push(sanitized);
+    existingImportedIds.add(sanitized.evidenceId);
+    importedPracticeEvidenceCount += 1;
+  }
+
+  // Sanitize imported learning events (cannot claim verified assessment performance)
+  const sortedEvents = [...history.events].sort((a, b) => {
+    const cmp = compareIso(a.occurredAt, b.occurredAt);
+    return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
+  });
+  let workingState = next;
+  for (const ev of sortedEvents) {
+    const sanitizedEv = LearningEventSchema.parse({
+      ...ev,
+      demonstratesAssessmentPerformance: false,
+    });
+    if (!workingState.events.some((e) => e.eventId === sanitizedEv.eventId)) {
+      workingState = appendLearningEvent(workingState, sanitizedEv, {
+        onDuplicate: 'ignore',
+        now: nowFn,
+      }).state;
+    }
+  }
+
+  // Import review cards and self-reported-only review events
+  for (const rawCard of history.reviewCards) {
+    const card = ReviewCardSchema.parse(rawCard);
+    if (!workingState.reviewCards[card.id]) {
+      workingState.reviewCards[card.id] = card;
+    }
+    if (!workingState.reviewStates[card.id]) {
+      workingState.reviewStates[card.id] = createInitialReviewState(
+        card,
+        () => new Date(card.createdAt),
+      );
+    }
+  }
+
+  const globalReviewIds = new Set(
+    Object.values(workingState.reviewStates).flatMap((r) => r.processedEventIds),
+  );
+  let importedReviewCount = 0;
+  const sortedReviews = [...history.reviewEvents].sort((a, b) => {
+    const cmp = compareIso(a.reviewedAt, b.reviewedAt);
+    return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
+  });
+  for (const rawRev of sortedReviews) {
+    const rev = ReviewEventSchema.parse({
+      ...rawRev,
+      outcomeOrigin: 'self-reported-recall',
+      assessmentAttemptId: undefined,
+      assessmentItemId: undefined,
+    });
+    const cardState = workingState.reviewStates[rev.cardId];
+    if (!cardState) {
+      throw new Error(
+        `Imported review event "${rev.eventId}" references missing review card "${rev.cardId}".`,
+      );
+    }
+    if (globalReviewIds.has(rev.eventId)) continue;
+    workingState.reviewStates[rev.cardId] = recordReviewEvent(cardState, rev, {
+      policy: workingState.policy,
+      onDuplicate: 'ignore',
+      now: nowFn,
+      globalProcessedEventIds: globalReviewIds,
+    }).state;
+    globalReviewIds.add(rev.eventId);
+    importedReviewCount += 1;
+  }
+
+  const finalState = LearnerKnowledgeStateSchema.parse(
+    recomputeLearnerMasteryStates(workingState, nowFn().toISOString()),
+  );
+  return {
+    state: finalState,
+    importedPracticeEvidenceCount,
+    importedReviewCount,
+  };
 }

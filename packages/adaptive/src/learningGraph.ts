@@ -297,12 +297,13 @@ export function evaluatePrerequisiteReadiness(
     }
   }
 
-  // Walk upstream up to maxPrerequisiteChainDepth to find the earliest foundational node
+  // Walk upstream safely across the validated DAG to find the earliest unmet foundational node
+  // (using visited-set cycle safety rather than truncating mid-chain at a blocked intermediate node)
   let recommendedFirstNodeId: string | undefined;
   if (requiredUnmet.length > 0) {
     let cursor = requiredUnmet[0]!.prerequisiteNodeId;
     const visited = new Set<string>([targetNodeId, cursor]);
-    for (let depth = 0; depth < state.policy.maxPrerequisiteChainDepth; depth += 1) {
+    for (let depth = 0; depth < graph.nodes.length; depth += 1) {
       const upstream = graph.edges.find(
         (e) =>
           e.toNodeId === cursor &&

@@ -31,6 +31,15 @@ export {
 } from './evidenceUpdates.js';
 
 export {
+  buildAttemptItemKey,
+  buildDistractorIdentityKey,
+  buildStructuredEvidenceId,
+  computeExposureGroupKey,
+  computeItemContentVersion,
+  parseAttemptItemKey,
+} from './itemIdentity.js';
+
+export {
   createSyntheticHeartFailureLearningGraph,
   evaluatePrerequisiteReadiness,
   topologicalSortLearningGraph,
@@ -66,6 +75,7 @@ export {
 
 export {
   generateAdaptiveStudyPlan,
+  validateAdaptiveStudyPlan,
   type GenerateAdaptiveStudyPlanOptions,
 } from './scheduling.js';
 
@@ -77,7 +87,9 @@ export {
 export {
   appendLearningEvent,
   exportLearningHistory,
+  importUntrustedPracticeHistory,
   replayLearningHistory,
+  type ImportHistoryBounds,
 } from './learningHistory.js';
 
 export {

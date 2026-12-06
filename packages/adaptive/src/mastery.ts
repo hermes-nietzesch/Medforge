@@ -17,14 +17,22 @@ export interface MasteryCalculationResult {
   uncertainty: number;
   alpha: number;
   beta: number;
+  /** Total active recorded observations (including zero-weight repeated exposures) */
   observationCount: number;
+  /** Active observations with effectiveWeight > 0 that actually contributed to mastery */
+  effectiveObservationCount: number;
+  /** Distinct item/exposure-group count among meaningful (effectiveWeight > 0) observations */
+  distinctItemCount: number;
   effectiveObservationWeight: number;
   correctCount: number;
   incorrectCount: number;
   partialCreditCount: number;
   evidenceSufficiency: EvidenceSufficiency;
   status: MasteryStatus;
+  /** Timestamp of last meaningful (effectiveWeight > 0) assessment observation */
   lastAssessedAt?: string;
+  /** Timestamp of last recorded active attempt (including zero-weight repeats) */
+  lastAttemptedAt?: string;
 }
 
 export function round4(value: number): number {
@@ -80,16 +88,29 @@ export function computeEvidenceWeight(
   return {baseWeight, effectiveWeight: round4(baseWeight * decay)};
 }
 
+/**
+ * Reconciles evidence sufficiency with BOTH effective observation weight AND distinct
+ * item diversity so neither zero-weight repeated exposures nor a single heavily weighted
+ * item can establish 'sufficient' evidence alone.
+ */
 export function classifyEvidenceSufficiency(
   observationCount: number,
   effectiveObservationWeight: number,
   policy: AdaptiveLearningPolicy,
+  distinctItemCount: number = observationCount,
+  effectiveObservationCount: number = observationCount,
 ): EvidenceSufficiency {
   if (observationCount === 0) return 'none';
+  if (effectiveObservationCount === 0 || effectiveObservationWeight <= 0) {
+    return 'insufficient';
+  }
   if (effectiveObservationWeight < policy.emergingObservationThreshold) {
     return 'insufficient';
   }
-  if (effectiveObservationWeight < policy.sufficientObservationThreshold) {
+  if (
+    effectiveObservationWeight < policy.sufficientObservationThreshold ||
+    distinctItemCount < policy.minDistinctItemsForSufficient
+  ) {
     return 'emerging';
   }
   return 'sufficient';
@@ -98,11 +119,13 @@ export function classifyEvidenceSufficiency(
 export function classifyMasteryStatus(params: {
   estimatedMastery: number | null;
   observationCount: number;
+  effectiveObservationCount?: number;
   evidenceSufficiency: EvidenceSufficiency;
   introduced: boolean;
   hasOverdueReview?: boolean;
 }): MasteryStatus {
-  if (params.observationCount === 0 || params.estimatedMastery === null) {
+  const effectiveCount = params.effectiveObservationCount ?? params.observationCount;
+  if (params.observationCount === 0 || effectiveCount === 0 || params.estimatedMastery === null) {
     return params.introduced ? 'introduced' : 'unknown';
   }
 
@@ -136,11 +159,13 @@ export function classifyMasteryStatus(params: {
  * Formulas:
  *   alpha = alpha0 + sum_i (w_i * s_i)
  *   beta  = beta0  + sum_i (w_i * (1 - s_i))
- *   estimatedMastery = observationCount === 0 ? null : alpha / (alpha + beta)
+ *   estimatedMastery = effectiveObservationCount === 0 ? null : alpha / (alpha + beta)
  *   uncertainty      = sqrt((alpha * beta) / ((alpha + beta)^2 * (alpha + beta + 1)))
  *
- * Only active (non-superseded) MasteryEvidence records contribute.
- * Unassessed targets always yield estimatedMastery = null (never 0).
+ * Only active (non-superseded), eligible (answered), non-unverified records with
+ * effectiveWeight > 0 contribute to mastery estimation. Zero-weight repeated exposures
+ * are tracked in `observationCount` and `lastAttemptedAt` without inflating sufficiency
+ * or overwriting `lastAssessedAt`.
  */
 export function calculateMasteryFromEvidence(
   evidenceRecords: readonly MasteryEvidence[],
@@ -151,53 +176,77 @@ export function calculateMasteryFromEvidence(
   } = {},
 ): MasteryCalculationResult {
   const policy = AdaptiveLearningPolicySchema.parse(options.policy ?? {});
-  const active = evidenceRecords.filter((e) => !e.supersededByEvidenceId);
+  const active = evidenceRecords.filter(
+    (e) =>
+      !e.supersededByEvidenceId &&
+      !e.isImportedUnverified &&
+      e.responseOutcome === 'answered',
+  );
 
   let alpha = policy.priorAlpha;
   let beta = policy.priorBeta;
   let effectiveWeightSum = 0;
+  let effectiveObservationCount = 0;
+  const distinctExposureKeys = new Set<string>();
   let correctCount = 0;
   let incorrectCount = 0;
   let partialCreditCount = 0;
   let lastAssessedAt: string | undefined;
+  let lastAttemptedAt: string | undefined;
 
   for (const ev of active) {
     const score = Math.min(1, Math.max(0, ev.normalizedScore));
     const w = Math.max(0, ev.effectiveWeight);
-    alpha += w * score;
-    beta += w * (1 - score);
-    effectiveWeightSum += w;
+    const evTimeMs = Date.parse(ev.observedAt);
 
-    if (ev.isPartialCredit) {
-      partialCreditCount += 1;
-    } else if (ev.isCorrect === true || score >= 1 - 1e-6) {
-      correctCount += 1;
-    } else if (ev.isCorrect === false || score <= 1e-6) {
-      incorrectCount += 1;
-    } else {
-      partialCreditCount += 1;
+    if (!lastAttemptedAt || evTimeMs > Date.parse(lastAttemptedAt)) {
+      lastAttemptedAt = ev.observedAt;
     }
 
-    if (!lastAssessedAt || ev.observedAt > lastAssessedAt) {
-      lastAssessedAt = ev.observedAt;
+    if (w > 0) {
+      alpha += w * score;
+      beta += w * (1 - score);
+      effectiveWeightSum += w;
+      effectiveObservationCount += 1;
+      distinctExposureKeys.add(ev.exposureGroupKey ?? ev.itemId);
+
+      if (ev.isPartialCredit) {
+        partialCreditCount += 1;
+      } else if (ev.isCorrect === true || score >= 1 - 1e-6) {
+        correctCount += 1;
+      } else if (ev.isCorrect === false || score <= 1e-6) {
+        incorrectCount += 1;
+      } else {
+        partialCreditCount += 1;
+      }
+
+      if (!lastAssessedAt || evTimeMs > Date.parse(lastAssessedAt)) {
+        lastAssessedAt = ev.observedAt;
+      }
     }
   }
 
   const observationCount = active.length;
+  const distinctItemCount = distinctExposureKeys.size;
   const roundedAlpha = round4(alpha);
   const roundedBeta = round4(beta);
   const roundedWeight = round4(effectiveWeightSum);
   const estimatedMastery =
-    observationCount === 0 ? null : round4(roundedAlpha / (roundedAlpha + roundedBeta));
+    effectiveObservationCount === 0
+      ? null
+      : round4(roundedAlpha / (roundedAlpha + roundedBeta));
   const uncertainty = computeBetaUncertainty(roundedAlpha, roundedBeta);
   const evidenceSufficiency = classifyEvidenceSufficiency(
     observationCount,
     roundedWeight,
     policy,
+    distinctItemCount,
+    effectiveObservationCount,
   );
   const status = classifyMasteryStatus({
     estimatedMastery,
     observationCount,
+    effectiveObservationCount,
     evidenceSufficiency,
     introduced: Boolean(options.introduced),
     hasOverdueReview: options.hasOverdueReview,
@@ -209,6 +258,8 @@ export function calculateMasteryFromEvidence(
     alpha: roundedAlpha,
     beta: roundedBeta,
     observationCount,
+    effectiveObservationCount,
+    distinctItemCount,
     effectiveObservationWeight: roundedWeight,
     correctCount,
     incorrectCount,
@@ -216,6 +267,7 @@ export function calculateMasteryFromEvidence(
     evidenceSufficiency,
     status,
     lastAssessedAt,
+    lastAttemptedAt,
   };
 }
 

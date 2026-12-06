@@ -194,3 +194,117 @@ export async function deleteAdaptiveLearnerApi(
   );
   await parseJsonOrThrow(res, 'ADAPTIVE_LEARNER_DELETE_FAILED');
 }
+
+export const AdaptiveStateUpdateSchema = z.object({
+  state: LearnerKnowledgeStateSchema,
+  snapshot: LearnerProgressSnapshotSchema,
+});
+
+export type AdaptiveStateUpdateResponse = z.infer<typeof AdaptiveStateUpdateSchema>;
+
+export async function recordStudyCompletionApi(
+  learnerId: string,
+  learnerAccessToken: string,
+  payload: {
+    eventType:
+      | 'material-viewed'
+      | 'learning-objective-introduced'
+      | 'study-session-completed';
+    topicId: string;
+    specialty: string;
+    recommendationId?: string;
+  },
+  signal?: AbortSignal,
+): Promise<AdaptiveStateUpdateResponse> {
+  const res = await fetch(
+    `${resolveApiBaseUrl()}/api/v1/adaptive/learners/${encodeURIComponent(learnerId)}/events`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Learner-Token': learnerAccessToken,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+  const data = await parseJsonOrThrow(res, 'ADAPTIVE_STUDY_EVENT_FAILED');
+  return validateOrThrow(AdaptiveStateUpdateSchema, data, 'Adaptive study event response');
+}
+
+export async function ingestAdaptiveAssessmentEvidenceApi(
+  learnerId: string,
+  learnerAccessToken: string,
+  attemptId: string,
+  attemptAccessToken: string,
+  signal?: AbortSignal,
+): Promise<AdaptiveStateUpdateResponse> {
+  const res = await fetch(
+    `${resolveApiBaseUrl()}/api/v1/adaptive/learners/${encodeURIComponent(learnerId)}/assessment-evidence`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Learner-Token': learnerAccessToken,
+        'X-Attempt-Token': attemptAccessToken,
+      },
+      body: JSON.stringify({attemptId}),
+      signal,
+    },
+  );
+  const data = await parseJsonOrThrow(res, 'ADAPTIVE_EVIDENCE_INGEST_FAILED');
+  return validateOrThrow(AdaptiveStateUpdateSchema, data, 'Adaptive evidence ingestion response');
+}
+
+export const AdaptiveReviewResponseSchema = z.object({
+  state: LearnerKnowledgeStateSchema,
+  schedule: ReviewScheduleSchema,
+});
+
+export type AdaptiveReviewResponse = z.infer<typeof AdaptiveReviewResponseSchema>;
+
+export async function recordSelfReportedReviewApi(
+  learnerId: string,
+  learnerAccessToken: string,
+  payload: {
+    card: {
+      id: string;
+      schemaVersion: '1.0.0';
+      topicId: string;
+      specialty: string;
+      promptSummary: string;
+      sourceDocumentIds: string[];
+      evidenceReferences: [];
+      estimatedMinutes: number;
+      createdAt: string;
+      medicallyReviewed: false;
+      clinicallyValidated: false;
+    };
+    event: {
+      eventId: string;
+      cardId: string;
+      quality: number;
+      outcomeOrigin: 'self-reported-recall';
+      reviewedAt: string;
+    };
+  },
+  signal?: AbortSignal,
+): Promise<AdaptiveReviewResponse> {
+  const res = await fetch(
+    `${resolveApiBaseUrl()}/api/v1/adaptive/learners/${encodeURIComponent(learnerId)}/reviews`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Learner-Token': learnerAccessToken,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+  const data = await parseJsonOrThrow(res, 'ADAPTIVE_REVIEW_FAILED');
+  return validateOrThrow(AdaptiveReviewResponseSchema, data, 'Adaptive review response');
+}

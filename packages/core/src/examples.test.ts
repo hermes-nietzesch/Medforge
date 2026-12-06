@@ -221,7 +221,7 @@ describe('Executable developer examples', () => {
     const graphOut = runExample('examples/adaptive-learning-graph.ts');
     expect(graphOut.example).toBe('adaptive-learning-graph');
     expect(graphOut.valid).toBe(true);
-    expect(graphOut.recommendedFirstNodeId).toBe('node-cardiac-physiology');
+    expect(graphOut.recommendedFirstNodeId).toBe('node-cardiac-anatomy');
 
     const gapsOut = runExample('examples/adaptive-knowledge-gaps.ts');
     expect(gapsOut.example).toBe('adaptive-knowledge-gaps');
@@ -249,8 +249,8 @@ describe('Executable developer examples', () => {
 
     const benchOut = runExample('examples/adaptive-benchmark.ts');
     expect(benchOut.example).toBe('adaptive-benchmark');
-    expect(benchOut.evaluatedCaseCount).toBe(12);
-    expect(benchOut.passedCases).toBe(12);
+    expect(benchOut.evaluatedCaseCount).toBe(33);
+    expect(benchOut.passedCases).toBe(33);
     expect(benchOut.failedCases).toBe(0);
     expect(benchOut.humanLearningEfficacyProven).toBe(false);
   }, 45000);

@@ -19,6 +19,14 @@ import {
   TopicMasteryState,
 } from '@medforge/schemas';
 import {
+  buildAttemptItemKey,
+  buildDistractorIdentityKey,
+  buildStructuredEvidenceId,
+  computeExposureGroupKey,
+  computeItemContentVersion,
+  parseAttemptItemKey,
+} from './itemIdentity.js';
+import {
   createEmptyConceptMasteryState,
   createEmptyTopicMasteryState,
 } from './learnerModel.js';
@@ -39,20 +47,22 @@ export interface IngestAssessmentEvidenceResult {
   acceptedEvidenceIds: string[];
   supersededEvidenceIds: string[];
   skippedDuplicateIds: string[];
+  skippedStaleRevisionIds: string[];
+  unansweredItemIds: string[];
   pendingManualItemIds: string[];
   masteryUpdates: MasteryUpdate[];
 }
 
-function buildEvidenceId(attemptId: string, itemId: string, revisionNumber: number): string {
-  return revisionNumber === 0
-    ? `ev-${attemptId}-${itemId}`
-    : `ev-${attemptId}-${itemId}-rev-${revisionNumber}`;
+function compareIsoTimestamps(a: string, b: string): number {
+  const diff = Date.parse(a) - Date.parse(b);
+  if (diff !== 0) return diff;
+  return a.localeCompare(b);
 }
 
 /**
  * Recomputes all TopicMasteryState and ConceptMasteryState records deterministically
  * from active (non-superseded) MasteryEvidence records, pending manual evaluations,
- * and introduction events. Enables exact deterministic replay after revisions or out-of-order events.
+ * unanswered-item records, and introduction events.
  */
 export function recomputeLearnerMasteryStates(
   state: LearnerKnowledgeState,
@@ -81,21 +91,22 @@ export function recomputeLearnerMasteryStates(
     }
   }
 
-  // Sort evidence deterministically by observedAt then evidenceId
-  const sortedEvidence = [...next.evidenceRecords].sort((a, b) =>
-    a.observedAt === b.observedAt
-      ? a.evidenceId.localeCompare(b.evidenceId)
-      : a.observedAt.localeCompare(b.observedAt),
-  );
+  // Sort evidence deterministically by normalized observedAt then evidenceId
+  const sortedEvidence = [...next.evidenceRecords].sort((a, b) => {
+    const cmp = compareIsoTimestamps(a.observedAt, b.observedAt);
+    return cmp !== 0 ? cmp : a.evidenceId.localeCompare(b.evidenceId);
+  });
 
-  // Recompute repeated-item exposure weights across active (non-superseded) records in chronological order
-  const activeExposureByItem = new Map<string, number>();
+  // Recompute repeated-item exposure weights across active records grouped by canonical
+  // exposureGroupKey (falling back to itemId) so superficial renames cannot reset exposure counts.
+  const activeExposureByGroup = new Map<string, number>();
   const normalizedEvidence: MasteryEvidence[] = sortedEvidence.map((ev) => {
-    if (ev.supersededByEvidenceId) {
+    if (ev.supersededByEvidenceId || ev.isImportedUnverified || ev.responseOutcome !== 'answered') {
       return ev;
     }
-    const exposure = (activeExposureByItem.get(ev.itemId) ?? 0) + 1;
-    activeExposureByItem.set(ev.itemId, exposure);
+    const groupKey = ev.exposureGroupKey ?? ev.itemId;
+    const exposure = (activeExposureByGroup.get(groupKey) ?? 0) + 1;
+    activeExposureByGroup.set(groupKey, exposure);
     const {baseWeight, effectiveWeight} = computeEvidenceWeight(
       {
         itemType: ev.itemType,
@@ -124,7 +135,7 @@ export function recomputeLearnerMasteryStates(
 
   for (const ev of normalizedEvidence) {
     topicSpecialtyHints.set(ev.topicId, ev.specialty);
-    if (!ev.supersededByEvidenceId) {
+    if (!ev.supersededByEvidenceId && !ev.isImportedUnverified && ev.responseOutcome === 'answered') {
       const tList = byTopic.get(ev.topicId) ?? [];
       tList.push(ev);
       byTopic.set(ev.topicId, tList);
@@ -141,13 +152,36 @@ export function recomputeLearnerMasteryStates(
     }
   }
 
-  // Count pending manual evaluations per topic (from pendingManualEvaluationKeys format: attemptId::itemId::topicId)
+  // Count pending manual evaluations per topic
   const pendingByTopic = new Map<string, number>();
   for (const key of next.pendingManualEvaluationKeys) {
-    const parts = key.split('::');
-    const topicId = parts[2];
-    if (topicId) {
-      pendingByTopic.set(topicId, (pendingByTopic.get(topicId) ?? 0) + 1);
+    const parsed = parseAttemptItemKey(key);
+    if (parsed?.topicId) {
+      pendingByTopic.set(parsed.topicId, (pendingByTopic.get(parsed.topicId) ?? 0) + 1);
+    }
+  }
+
+  // Count unanswered / deliberately omitted items per topic
+  const unansweredByTopic = new Map<string, number>();
+  const omissionByTopic = new Map<string, number>();
+  for (const key of next.unansweredItemKeys) {
+    try {
+      const parsed = JSON.parse(key) as unknown;
+      if (Array.isArray(parsed) && typeof parsed[2] === 'string') {
+        const topicId = parsed[2];
+        const kind = typeof parsed[3] === 'string' ? parsed[3] : 'unanswered';
+        if (kind === 'deliberate-omission') {
+          omissionByTopic.set(topicId, (omissionByTopic.get(topicId) ?? 0) + 1);
+        } else {
+          unansweredByTopic.set(topicId, (unansweredByTopic.get(topicId) ?? 0) + 1);
+        }
+        continue;
+      }
+    } catch {
+      const fallback = parseAttemptItemKey(key);
+      if (fallback?.topicId) {
+        unansweredByTopic.set(fallback.topicId, (unansweredByTopic.get(fallback.topicId) ?? 0) + 1);
+      }
     }
   }
 
@@ -161,12 +195,12 @@ export function recomputeLearnerMasteryStates(
     }
     if (rev.lastReviewedAt) {
       const prevT = lastReviewByTopic.get(rev.topicId);
-      if (!prevT || rev.lastReviewedAt > prevT) {
+      if (!prevT || compareIsoTimestamps(rev.lastReviewedAt, prevT) > 0) {
         lastReviewByTopic.set(rev.topicId, rev.lastReviewedAt);
       }
       if (rev.conceptId) {
         const prevC = lastReviewByConcept.get(rev.conceptId);
-        if (!prevC || rev.lastReviewedAt > prevC) {
+        if (!prevC || compareIsoTimestamps(rev.lastReviewedAt, prevC) > 0) {
           lastReviewByConcept.set(rev.conceptId, rev.lastReviewedAt);
         }
       }
@@ -178,6 +212,8 @@ export function recomputeLearnerMasteryStates(
     ...Object.keys(next.topicStates),
     ...byTopic.keys(),
     ...pendingByTopic.keys(),
+    ...unansweredByTopic.keys(),
+    ...omissionByTopic.keys(),
   ]);
   const rebuiltTopics: Record<string, TopicMasteryState> = {};
 
@@ -199,30 +235,42 @@ export function recomputeLearnerMasteryStates(
     );
     rebuiltTopics[topicId] = {
       ...base,
-      status: calc.observationCount === 0 && prev?.status === 'not-introduced' && !introducedTopics.has(topicId)
-        ? 'not-introduced'
-        : calc.status,
+      status:
+        calc.effectiveObservationCount === 0 &&
+        prev?.status === 'not-introduced' &&
+        !introducedTopics.has(topicId)
+          ? 'not-introduced'
+          : calc.status,
       estimatedMastery: calc.estimatedMastery,
       uncertainty: calc.uncertainty,
       alpha: calc.alpha,
       beta: calc.beta,
       observationCount: calc.observationCount,
+      effectiveObservationCount: calc.effectiveObservationCount,
+      distinctItemCount: calc.distinctItemCount,
       effectiveObservationWeight: calc.effectiveObservationWeight,
       correctCount: calc.correctCount,
       incorrectCount: calc.incorrectCount,
       partialCreditCount: calc.partialCreditCount,
+      unansweredCount: unansweredByTopic.get(topicId) ?? 0,
+      deliberateOmissionCount: omissionByTopic.get(topicId) ?? 0,
       pendingEvaluationCount: pendingByTopic.get(topicId) ?? 0,
-      administeredObservationCount: evList.filter((e) => e.assessmentMode === 'administered').length,
-      practiceObservationCount: evList.filter((e) => e.assessmentMode === 'practice').length,
+      administeredObservationCount: evList.filter(
+        (e) => e.assessmentMode === 'administered' && e.effectiveWeight > 0,
+      ).length,
+      practiceObservationCount: evList.filter(
+        (e) => e.assessmentMode === 'practice' && e.effectiveWeight > 0,
+      ).length,
       evidenceSufficiency: calc.evidenceSufficiency,
       lastAssessedAt: calc.lastAssessedAt,
+      lastAttemptedAt: calc.lastAttemptedAt,
       lastReviewedAt: lastReviewByTopic.get(topicId) ?? prev?.lastReviewedAt,
       conceptIds: Array.from(topicConcepts.get(topicId) ?? prev?.conceptIds ?? []),
       evidenceIds: evList.map((e) => e.evidenceId),
     };
   }
 
-  // Rebuild ConceptMasteryStates (ONLY from direct concept-tagged evidence; never inferred from broad specialty scores)
+  // Rebuild ConceptMasteryStates (ONLY from direct concept-tagged evidence)
   const allConceptIds = new Set<string>([
     ...Object.keys(next.conceptStates),
     ...byConcept.keys(),
@@ -249,13 +297,18 @@ export function recomputeLearnerMasteryStates(
       alpha: calc.alpha,
       beta: calc.beta,
       observationCount: calc.observationCount,
+      effectiveObservationCount: calc.effectiveObservationCount,
+      distinctItemCount: calc.distinctItemCount,
       effectiveObservationWeight: calc.effectiveObservationWeight,
       correctCount: calc.correctCount,
       incorrectCount: calc.incorrectCount,
       partialCreditCount: calc.partialCreditCount,
+      unansweredCount: 0,
+      deliberateOmissionCount: 0,
       pendingEvaluationCount: 0,
       evidenceSufficiency: calc.evidenceSufficiency,
       lastAssessedAt: calc.lastAssessedAt,
+      lastAttemptedAt: calc.lastAttemptedAt,
       lastReviewedAt: lastReviewByConcept.get(conceptId) ?? prev?.lastReviewedAt,
       evidenceIds: evList.map((e) => e.evidenceId),
     };
@@ -272,12 +325,12 @@ export function recomputeLearnerMasteryStates(
 /**
  * Ingests a validated AssessmentAttempt into LearnerKnowledgeState:
  * - Rejects created, in-progress, or cancelled attempts.
- * - ALWAYS recomputes scores via `@medforge/assessment` `scoreAssessmentAttempt`
- *   (never trusts client-supplied or cached `attempt.score`).
- * - Excludes pending manual evaluations from mastery updates (tracking them separately).
- * - Deduplicates idempotently by evidenceId (attemptId + itemId + revision count).
- * - Supersedes prior evidence when an authorized manual evaluation revision updates marks,
- *   recomputing mastery deterministically so revised items never double-count.
+ * - ALWAYS recomputes scores via `@medforge/assessment` `scoreAssessmentAttempt`.
+ * - Excludes unanswered MCQ/SEQ/OSCE items from mastery estimation (tracking them separately).
+ * - Excludes pending manual evaluations and prevents stale pending states from restoring resolved items.
+ * - Enforces monotonic revision sequence ordering (0, 1, 2 or out-of-order 2, 0, 1 converge to identical state).
+ * - Rejects conflicting records with identical revision sequence numbers.
+ * - Computes canonical `itemContentVersion` and `exposureGroupKey` distinct from `schemaVersion`.
  */
 export function ingestAssessmentAttemptEvidence(
   state: LearnerKnowledgeState,
@@ -302,13 +355,13 @@ export function ingestAssessmentAttemptEvidence(
   });
 
   const itemById = new Map(attempt.itemSnapshots.map((i) => [i.id, i]));
+  const responseByItemId = new Map(attempt.responses.map((r) => [r.itemId, r]));
   const revisionsByItem = new Map<string, number>();
   for (const rev of attempt.evaluationRevisions) {
     revisionsByItem.set(rev.itemId, (revisionsByItem.get(rev.itemId) ?? 0) + 1);
   }
 
   const next = structuredClone(state);
-  const existingById = new Map(next.evidenceRecords.map((e) => [e.evidenceId, e]));
   const prevTopicSnapshot = new Map(
     Object.entries(next.topicStates).map(([k, v]) => [k, structuredClone(v)]),
   );
@@ -316,63 +369,155 @@ export function ingestAssessmentAttemptEvidence(
   const acceptedEvidenceIds: string[] = [];
   const supersededEvidenceIds: string[] = [];
   const skippedDuplicateIds: string[] = [];
+  const skippedStaleRevisionIds: string[] = [];
+  const unansweredItemIds: string[] = [];
   const pendingManualItemIds: string[] = [];
 
   for (const itemScore of recomputedScore.itemScores) {
     const item = itemById.get(itemScore.itemId);
     if (!item) continue;
 
-    const pendingKey = `${attempt.id}::${item.id}::${item.topicId}`;
+    // Validate score denominator strictly
+    if (!Number.isFinite(itemScore.marksAvailable) || itemScore.marksAvailable <= 0) {
+      throw new Error(
+        `Invalid marksAvailable denominator (${itemScore.marksAvailable}) for item "${item.id}" in attempt "${attempt.id}".`,
+      );
+    }
 
-    // Pending manual grading NEVER counts as incorrect or updates mastery
+    const pendingKey = buildAttemptItemKey(attempt.id, item.id, item.topicId);
+    const legacyPendingKey = `${attempt.id}::${item.id}::${item.topicId}`;
+    const existingForItem = next.evidenceRecords.filter(
+      (e) => e.attemptId === attempt.id && e.itemId === item.id,
+    );
+
+    // Check whether the item was actually answered (distinguish unanswered from incorrect)
+    const response = responseByItemId.get(item.id);
+    const isUnansweredMcq =
+      item.itemType === 'mcq' &&
+      (!response ||
+        response.itemType !== 'mcq' ||
+        !response.selectedOptionId ||
+        response.selectedOptionId.trim().length === 0);
+    const isUnansweredSeq =
+      item.itemType === 'seq' &&
+      (!response || response.itemType !== 'seq' || response.responseText.trim().length === 0);
+    const isUnansweredOsce =
+      item.itemType === 'osce' &&
+      (!response ||
+        response.itemType !== 'osce' ||
+        (response.candidateNotes?.trim().length ?? 0) === 0);
+
+    // Unanswered MCQ: never reduce mastery; preserve unanswered statistics separately
+    if (isUnansweredMcq) {
+      unansweredItemIds.push(item.id);
+      const outcomeKind = response ? 'deliberate-omission' : 'unanswered';
+      const unansKey = JSON.stringify([attempt.id, item.id, item.topicId, outcomeKind]);
+      if (!next.unansweredItemKeys.includes(unansKey)) {
+        next.unansweredItemKeys.push(unansKey);
+      }
+      continue;
+    }
+
+    // Pending manual grading NEVER counts as incorrect or updates mastery;
+    // furthermore, a stale pending-grade snapshot MUST NOT restore a pending state
+    // once an evaluated evidence record already exists for (attempt.id, item.id).
     if (itemScore.gradingStatus === 'pending-manual-grading' || itemScore.marksAwarded === null) {
+      if (existingForItem.length > 0) {
+        skippedStaleRevisionIds.push(`pending:${attempt.id}:${item.id}`);
+        continue;
+      }
+      if (isUnansweredSeq || isUnansweredOsce) {
+        unansweredItemIds.push(item.id);
+        const unansKey = JSON.stringify([attempt.id, item.id, item.topicId, 'unanswered']);
+        if (!next.unansweredItemKeys.includes(unansKey)) {
+          next.unansweredItemKeys.push(unansKey);
+        }
+        continue;
+      }
       pendingManualItemIds.push(item.id);
-      if (!next.pendingManualEvaluationKeys.includes(pendingKey)) {
+      if (
+        !next.pendingManualEvaluationKeys.includes(pendingKey) &&
+        !next.pendingManualEvaluationKeys.includes(legacyPendingKey)
+      ) {
         next.pendingManualEvaluationKeys.push(pendingKey);
       }
       continue;
     }
 
-    // Remove pending key once manually evaluated
-    next.pendingManualEvaluationKeys = next.pendingManualEvaluationKeys.filter(
-      (k) => k !== pendingKey,
-    );
-
-    const revNum = revisionsByItem.get(item.id) ?? 0;
-    const evidenceId = buildEvidenceId(attempt.id, item.id, revNum);
-    if (existingById.has(evidenceId)) {
-      skippedDuplicateIds.push(evidenceId);
+    // Do not silently interpret missing SEQ/OSCE response scored at 0 as demonstrated weakness
+    if ((isUnansweredSeq || isUnansweredOsce) && itemScore.marksAwarded === 0) {
+      unansweredItemIds.push(item.id);
+      const unansKey = JSON.stringify([attempt.id, item.id, item.topicId, 'unanswered']);
+      if (!next.unansweredItemKeys.includes(unansKey)) {
+        next.unansweredItemKeys.push(unansKey);
+      }
+      next.pendingManualEvaluationKeys = next.pendingManualEvaluationKeys.filter(
+        (k) => k !== pendingKey && k !== legacyPendingKey,
+      );
       continue;
     }
 
-    // Check if an earlier active evidence record exists for the same (attemptId, itemId)
-    const priorActive = next.evidenceRecords.find(
-      (e) =>
-        e.attemptId === attempt.id &&
-        e.itemId === item.id &&
-        !e.supersededByEvidenceId &&
-        e.evidenceId !== evidenceId,
+    if (!Number.isFinite(itemScore.marksAwarded) || itemScore.marksAwarded < 0) {
+      throw new Error(
+        `Invalid marksAwarded (${itemScore.marksAwarded}) for item "${item.id}" in attempt "${attempt.id}".`,
+      );
+    }
+
+    // Remove pending key once manually evaluated
+    next.pendingManualEvaluationKeys = next.pendingManualEvaluationKeys.filter(
+      (k) => k !== pendingKey && k !== legacyPendingKey,
     );
 
-    if (priorActive) {
-      // Only supersede if this is a newer revision (or marks genuinely changed via revision)
-      if (revNum === 0) {
-        skippedDuplicateIds.push(priorActive.evidenceId);
-        continue;
+    const revNum = revisionsByItem.get(item.id) ?? 0;
+    const itemContentVersion = computeItemContentVersion(item);
+    const exposureGroupKey = computeExposureGroupKey(item);
+    const evidenceId = buildStructuredEvidenceId(attempt.id, item.id, revNum);
+    const normalizedScore = round4(
+      Math.min(1, Math.max(0, itemScore.marksAwarded / itemScore.marksAvailable)),
+    );
+
+    // Check monotonic revision ordering against existing records for (attempt.id, item.id)
+    const maxExistingRev = existingForItem.reduce(
+      (max, e) => Math.max(max, e.revisionSequence ?? 0),
+      -1,
+    );
+
+    const exactSameRev = existingForItem.find((e) => (e.revisionSequence ?? 0) === revNum);
+    if (exactSameRev) {
+      const sameOutcome =
+        Math.abs(exactSameRev.normalizedScore - normalizedScore) < 1e-6 &&
+        Math.abs(exactSameRev.marksAwarded - itemScore.marksAwarded) < 1e-6 &&
+        Math.abs(exactSameRev.marksAvailable - itemScore.marksAvailable) < 1e-6 &&
+        (exactSameRev.itemContentVersion ?? exactSameRev.itemVersion) === itemContentVersion;
+      if (!sameOutcome) {
+        throw new Error(
+          `Conflicting evidence record for attempt "${attempt.id}", item "${item.id}", revision ${revNum}: existing score/content differs from incoming payload.`,
+        );
       }
+      skippedDuplicateIds.push(exactSameRev.evidenceId);
+      continue;
+    }
+
+    // Stale revision (revNum < maxExistingRev): ignore cleanly, NEVER supersede newer revision!
+    if (revNum < maxExistingRev) {
+      skippedStaleRevisionIds.push(evidenceId);
+      continue;
+    }
+
+    // Supersede any currently active lower-revision record for (attempt.id, item.id)
+    const priorActive = existingForItem.find((e) => !e.supersededByEvidenceId);
+    if (priorActive) {
       priorActive.supersededByEvidenceId = evidenceId;
       supersededEvidenceIds.push(priorActive.evidenceId);
     }
 
-    const normalizedScore = round4(
-      Math.min(1, Math.max(0, itemScore.marksAwarded / itemScore.marksAvailable)),
-    );
-    const isPartialCredit =
-      normalizedScore > 1e-6 && normalizedScore < 1 - 1e-6;
-    const observedAt =
-      revNum > 0
-        ? (attempt.evaluatedAt ?? nowIso)
-        : (attempt.evaluatedAt ?? attempt.submittedAt ?? nowIso);
+    const isPartialCredit = normalizedScore > 1e-6 && normalizedScore < 1 - 1e-6;
+
+    // Preserve immutable original observation timestamp; record revision timestamp separately
+    const originalObservedAt =
+      priorActive?.observedAt ?? attempt.submittedAt ?? attempt.evaluatedAt ?? nowIso;
+    const revisedAt = revNum > 0 ? (attempt.evaluatedAt ?? nowIso) : undefined;
+
     const evidenceOrigin =
       revNum > 0
         ? 'manual-evaluation-revision'
@@ -397,11 +542,19 @@ export function ingestAssessmentAttemptEvidence(
       next.policy,
     );
 
+    const selectedDistractorId =
+      item.itemType === 'mcq' && itemScore.isCorrect === false && itemScore.selectedOptionId
+        ? itemScore.selectedOptionId
+        : undefined;
+
     const record = MasteryEvidenceSchema.parse({
       evidenceId,
       attemptId: attempt.id,
       itemId: item.id,
-      itemVersion: item.schemaVersion,
+      itemVersion: itemContentVersion,
+      itemContentVersion,
+      itemSchemaVersion: item.schemaVersion,
+      exposureGroupKey,
       itemType: item.itemType,
       specialty: item.specialty,
       topicId: item.topicId,
@@ -417,24 +570,27 @@ export function ingestAssessmentAttemptEvidence(
       marksAvailable: itemScore.marksAvailable,
       isCorrect: itemScore.isCorrect,
       isPartialCredit,
+      responseOutcome: 'answered',
+      revisionSequence: revNum,
       revisionId: revNum > 0 ? `rev-${revNum}` : undefined,
       supersedesEvidenceId: priorActive?.evidenceId,
       itemExposureCount: 1,
       baseWeight,
       effectiveWeight,
-      selectedDistractorId:
-        item.itemType === 'mcq' && itemScore.isCorrect === false && itemScore.selectedOptionId
-          ? itemScore.selectedOptionId
-          : undefined,
+      selectedDistractorId,
+      distractorIdentityKey: selectedDistractorId
+        ? buildDistractorIdentityKey(itemContentVersion, selectedDistractorId)
+        : undefined,
       sourceDocumentIds: sourceDocIds,
-      observedAt,
+      observedAt: originalObservedAt,
+      revisedAt,
+      isImportedUnverified: false,
       algorithmVersion: ADAPTIVE_ALGORITHM_VERSION,
       medicallyReviewed: false,
       clinicallyValidated: false,
     });
 
     next.evidenceRecords.push(record);
-    existingById.set(evidenceId, record);
     acceptedEvidenceIds.push(evidenceId);
 
     // Append corresponding audit event
@@ -451,7 +607,7 @@ export function ingestAssessmentAttemptEvidence(
           eventId,
           learnerId: next.learnerId,
           eventType,
-          occurredAt: observedAt,
+          occurredAt: revisedAt ?? originalObservedAt,
           topicId: item.topicId,
           conceptIds: item.conceptIds,
           specialty: item.specialty,
@@ -463,6 +619,8 @@ export function ingestAssessmentAttemptEvidence(
           metadata: {
             assessmentMode: input.assessmentMode,
             normalizedScore,
+            revisionSequence: revNum,
+            itemContentVersion,
           },
         }),
       );
@@ -495,7 +653,7 @@ export function ingestAssessmentAttemptEvidence(
       previousStatus: prevT?.status ?? 'unknown',
       newStatus: currT.status,
       reason: ev.supersedesEvidenceId
-        ? `Superseded prior evidence "${ev.supersedesEvidenceId}" after authorized manual evaluation revision.`
+        ? `Superseded prior evidence "${ev.supersedesEvidenceId}" after authorized manual evaluation revision (rev ${ev.revisionSequence}).`
         : `Updated from validated ${ev.assessmentMode} ${ev.itemType.toUpperCase()} assessment outcome.`,
       algorithmVersion: ADAPTIVE_ALGORITHM_VERSION,
       updatedAt: nowIso,
@@ -509,6 +667,8 @@ export function ingestAssessmentAttemptEvidence(
     acceptedEvidenceIds,
     supersededEvidenceIds,
     skippedDuplicateIds,
+    skippedStaleRevisionIds,
+    unansweredItemIds,
     pendingManualItemIds,
     masteryUpdates,
   };

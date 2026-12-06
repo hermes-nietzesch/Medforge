@@ -9,10 +9,12 @@ import {
   ADAPTIVE_EDUCATIONAL_DISCLAIMER,
   AssessmentDifficulty,
   AssessmentItem,
+  AssessmentItemSchema,
   LearnerKnowledgeState,
   ReassessmentRecommendation,
   ReassessmentRecommendationSchema,
 } from '@medforge/schemas';
+import {computeExposureGroupKey, computeItemContentVersion} from './itemIdentity.js';
 
 export interface SelectReassessmentOptions {
   purpose: ReassessmentRecommendation['purpose'];
@@ -39,6 +41,9 @@ function chooseHeuristicDifficulty(
 
 /**
  * Selects targeted reassessment items from a question bank while:
+ * - Validating all candidate items and rejecting conflicting duplicate item IDs.
+ * - Tracking actual exposure counts by canonical exposureGroupKey/itemId independently
+ *   from effective mastery weights (so zero-weight repeats still count as exposures).
  * - Preferring unseen items and distinct concept coverage over repeated question IDs.
  * - Limiting excessive reuse (`maxPriorExposures`).
  * - Reporting `insufficient` / `partial` question inventory honestly.
@@ -56,15 +61,44 @@ export function selectTargetedReassessmentItems(
   const targetConceptSet = new Set(options.targetConceptIds ?? []);
   const allowedTypes = options.allowedItemTypes ? new Set(options.allowedItemTypes) : undefined;
 
-  const allItems =
+  const rawItems =
     bankOrItems instanceof InMemoryQuestionBank ? bankOrItems.listItems() : [...bankOrItems];
 
-  // Count prior exposures per itemId from active evidence
-  const exposureCounts = new Map<string, number>();
-  for (const ev of state.evidenceRecords) {
-    if (ev.supersededByEvidenceId) continue;
-    exposureCounts.set(ev.itemId, (exposureCounts.get(ev.itemId) ?? 0) + 1);
+  // Validate candidate items and reject conflicting duplicate item IDs
+  const seenItemVersions = new Map<string, string>();
+  const allItems: AssessmentItem[] = [];
+  for (const raw of rawItems) {
+    const item = AssessmentItemSchema.parse(raw);
+    const cv = computeItemContentVersion(item);
+    const existingCv = seenItemVersions.get(item.id);
+    if (existingCv !== undefined) {
+      if (existingCv !== cv) {
+        throw new Error(
+          `Conflicting duplicate candidate assessment item identifier "${item.id}" with mismatched content version.`,
+        );
+      }
+      continue;
+    }
+    seenItemVersions.set(item.id, cv);
+    allItems.push(item);
   }
+
+  // Count actual prior exposures by both itemId and canonical exposureGroupKey
+  // independently of effectiveWeight (zero-weight repeats still count as actual exposures)
+  const exposureByItemId = new Map<string, number>();
+  const exposureByGroup = new Map<string, number>();
+  for (const ev of state.evidenceRecords) {
+    if (ev.supersededByEvidenceId || ev.isImportedUnverified) continue;
+    exposureByItemId.set(ev.itemId, (exposureByItemId.get(ev.itemId) ?? 0) + 1);
+    if (ev.exposureGroupKey) {
+      exposureByGroup.set(ev.exposureGroupKey, (exposureByGroup.get(ev.exposureGroupKey) ?? 0) + 1);
+    }
+  }
+
+  const getActualPriorExposures = (item: AssessmentItem): number => {
+    const groupKey = computeExposureGroupKey(item);
+    return Math.max(exposureByItemId.get(item.id) ?? 0, exposureByGroup.get(groupKey) ?? 0);
+  };
 
   const suggestedDifficulty = chooseHeuristicDifficulty(state, options.targetTopicIds);
 
@@ -72,7 +106,7 @@ export function selectTargetedReassessmentItems(
   const candidates = allItems.filter((item) => {
     if (!targetTopicSet.has(item.topicId)) return false;
     if (allowedTypes && !allowedTypes.has(item.itemType)) return false;
-    const prior = exposureCounts.get(item.id) ?? 0;
+    const prior = getActualPriorExposures(item);
     if (prior > maxPriorExposures) return false;
     return true;
   });
@@ -84,8 +118,8 @@ export function selectTargetedReassessmentItems(
   // 4. Educator-reviewed before unreviewed
   // 5. Lexical itemId tie-break
   const ranked = [...candidates].sort((a, b) => {
-    const expA = exposureCounts.get(a.id) ?? 0;
-    const expB = exposureCounts.get(b.id) ?? 0;
+    const expA = getActualPriorExposures(a);
+    const expB = getActualPriorExposures(b);
     if (expA !== expB) return expA - expB;
 
     const concA = a.conceptIds.some((c) => targetConceptSet.has(c)) ? 0 : 1;
@@ -145,13 +179,14 @@ export function selectTargetedReassessmentItems(
     selectedItemIds: selected.map((i) => i.id),
     selectedItemSummaries: selected.map((item) => ({
       itemId: item.id,
+      itemContentVersion: computeItemContentVersion(item),
       itemType: item.itemType,
       topicId: item.topicId,
       conceptIds: [...item.conceptIds],
       intendedDifficulty: item.intendedDifficulty,
       contentOrigin: item.contentOrigin,
       reviewStatus: item.reviewStatus,
-      priorExposureCount: exposureCounts.get(item.id) ?? 0,
+      priorExposureCount: getActualPriorExposures(item),
     })),
     inventoryStatus,
     insufficientInventoryNote,

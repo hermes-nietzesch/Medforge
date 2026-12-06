@@ -2333,4 +2333,206 @@ describe('@medforge/api integration tests', () => {
     });
     expect(afterDel.status).toBe(404);
   });
+
+  it('enforces Sprint 4 closeout policy tampering, exclusive ownership, review provenance, passive study events, and quarantined import', async () => {
+    const app = createApp(loadServerConfig({NODE_ENV: 'test'}));
+
+    // 1. Policy tampering on learner creation is rejected (400)
+    const tamperRes = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        displayLabel: 'Policy Tamper Attempt',
+        policy: {itemTypeWeights: {mcq: 5, seq: 5, osce: 5}},
+      }),
+    });
+    expect(tamperRes.status).toBe(400);
+
+    // 2. Create two isolated learners
+    const createA = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        displayLabel: 'Learner A',
+        initialTopics: [{topicId: 'cardiac-anatomy', specialty: 'Cardiology'}],
+      }),
+    });
+    expect(createA.status).toBe(201);
+    const learnerA = (await createA.json()) as {learnerId: string; learnerAccessToken: string};
+
+    const createB = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({displayLabel: 'Learner B'}),
+    });
+    expect(createB.status).toBe(201);
+    const learnerB = (await createB.json()) as {learnerId: string; learnerAccessToken: string};
+
+    // 3. Passive study event records completion WITHOUT increasing mastery
+    const studyEvRes = await app.request(
+      `/api/v1/adaptive/learners/${learnerA.learnerId}/events`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': learnerA.learnerAccessToken,
+        },
+        body: JSON.stringify({
+          eventType: 'study-session-completed',
+          topicId: 'cardiac-anatomy',
+          specialty: 'Cardiology',
+        }),
+      },
+    );
+    expect(studyEvRes.status).toBe(200);
+    const studyBody = (await studyEvRes.json()) as {
+      state: {topicStates: Record<string, {estimatedMastery: number | null; status: string}>};
+    };
+    expect(studyBody.state.topicStates['cardiac-anatomy']!.estimatedMastery).toBeNull();
+    expect(studyBody.state.topicStates['cardiac-anatomy']!.status).toBe('introduced');
+
+    // 4. Create & submit a practice attempt, ingest into Learner A, and verify Learner B is blocked (409)
+    const practiceAttemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'practice',
+        title: 'Exclusive Ownership Check',
+        items: [
+          {
+            id: 'mcq-own-1',
+            schemaVersion: '1.0.0',
+            itemType: 'mcq',
+            specialty: 'Cardiology',
+            topicId: 'cardiac-anatomy',
+            conceptIds: ['concept-mitral'],
+            learningObjective: 'Identify mitral valve.',
+            objectiveIds: ['obj-1'],
+            intendedDifficulty: 'foundational',
+            cognitiveLevel: 'understand',
+            maxMarks: 1,
+            estimatedMinutes: 2,
+            evidenceReferences: [],
+            sourceReferences: [],
+            contentOrigin: 'synthetic',
+            evidenceVerificationStatus: 'unverified',
+            reviewStatus: 'review-required',
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+            stem: 'Which valve lies between left atrium and left ventricle?',
+            options: [
+              {id: 'opt-a', label: 'A', text: 'Mitral valve'},
+              {id: 'opt-b', label: 'B', text: 'Tricuspid valve'},
+              {id: 'opt-c', label: 'C', text: 'Pulmonary valve'},
+            ],
+            correctOptionId: 'opt-a',
+            correctExplanation: 'Mitral valve separates LA and LV.',
+            distractorExplanations: {},
+          },
+        ],
+      }),
+    });
+    expect(practiceAttemptRes.status).toBe(201);
+    const att = (await practiceAttemptRes.json()) as {
+      attemptId: string;
+      learnerAccessToken: string;
+    };
+
+    const submitRes = await app.request(`/api/v1/assessment/attempts/${att.attemptId}/submit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Attempt-Token': att.learnerAccessToken,
+      },
+      body: JSON.stringify({
+        responses: [{id: 'r-own-1', itemType: 'mcq', itemId: 'mcq-own-1', selectedOptionId: 'opt-a'}],
+      }),
+    });
+    expect(submitRes.status).toBe(200);
+
+    const ingestA = await app.request(
+      `/api/v1/adaptive/learners/${learnerA.learnerId}/assessment-evidence`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': learnerA.learnerAccessToken,
+          'X-Attempt-Token': att.learnerAccessToken,
+        },
+        body: JSON.stringify({attemptId: att.attemptId}),
+      },
+    );
+    expect(ingestA.status).toBe(200);
+
+    // Cross-learner attempt reuse must fail with 409 ATTEMPT_OWNERSHIP_CONFLICT
+    const ingestB = await app.request(
+      `/api/v1/adaptive/learners/${learnerB.learnerId}/assessment-evidence`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': learnerB.learnerAccessToken,
+          'X-Attempt-Token': att.learnerAccessToken,
+        },
+        body: JSON.stringify({attemptId: att.attemptId}),
+      },
+    );
+    expect(ingestB.status).toBe(409);
+
+    // 5. Fabricated review provenance is rejected (400)
+    const fabRevRes = await app.request(
+      `/api/v1/adaptive/learners/${learnerA.learnerId}/reviews`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': learnerA.learnerAccessToken,
+        },
+        body: JSON.stringify({
+          card: {
+            id: 'card-fab-api',
+            topicId: 'cardiac-anatomy',
+            specialty: 'Cardiology',
+            promptSummary: 'Recall mitral valve.',
+            createdAt: new Date().toISOString(),
+          },
+          event: {
+            eventId: 'rev-fab-api',
+            cardId: 'card-fab-api',
+            quality: 5,
+            outcomeOrigin: 'assessment-derived',
+            reviewedAt: new Date().toISOString(),
+          },
+        }),
+      },
+    );
+    expect(fabRevRes.status).toBe(400);
+
+    // 6. Export from A & import into B quarantines evidence without authoritative promotion
+    const histA = (await (
+      await app.request(`/api/v1/adaptive/learners/${learnerA.learnerId}/history`, {
+        headers: {'X-Learner-Token': learnerA.learnerAccessToken},
+      })
+    ).json()) as {history: {learnerId: string; events: Array<Record<string, unknown>>}};
+    const importB = await app.request(`/api/v1/adaptive/learners/${learnerB.learnerId}/import`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Learner-Token': learnerB.learnerAccessToken,
+      },
+      body: JSON.stringify({
+        history: {
+          ...histA.history,
+          learnerId: learnerB.learnerId,
+          events: histA.history.events.map((e) => ({...e, learnerId: learnerB.learnerId})),
+        },
+      }),
+    });
+    expect(importB.status).toBe(200);
+    const importBBody = (await importB.json()) as {
+      state: {evidenceRecords: unknown[]; importedPracticeEvidenceRecords: unknown[]};
+    };
+    expect(importBBody.state.evidenceRecords).toHaveLength(0);
+    expect(importBBody.state.importedPracticeEvidenceRecords.length).toBeGreaterThan(0);
+  });
 });

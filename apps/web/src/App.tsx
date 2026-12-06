@@ -5,6 +5,7 @@
 
 import {AnimatePresence} from 'motion/react';
 import {AppShell} from './components/AppShell';
+import {AdaptiveSessionProvider} from './features/dashboard/AdaptiveSessionContext';
 import {DashboardScreen} from './features/dashboard/DashboardScreen';
 import {LabScreen} from './features/lab/LabScreen';
 import {MentorScreen} from './features/mentor/MentorScreen';
@@ -33,13 +34,15 @@ export default function App() {
   };
 
   return (
-    <AppShell
-      title={title}
-      subtitle={subtitle}
-      activeScreen={activeScreen}
-      onSelectScreen={setActiveScreen}
-    >
-      <AnimatePresence mode="wait">{renderScreen()}</AnimatePresence>
-    </AppShell>
+    <AdaptiveSessionProvider>
+      <AppShell
+        title={title}
+        subtitle={subtitle}
+        activeScreen={activeScreen}
+        onSelectScreen={setActiveScreen}
+      >
+        <AnimatePresence mode="wait">{renderScreen()}</AnimatePresence>
+      </AppShell>
+    </AdaptiveSessionProvider>
   );
 }

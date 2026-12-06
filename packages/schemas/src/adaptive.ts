@@ -42,6 +42,8 @@ export const AdaptiveLearningPolicyBaseSchema = z.object({
     sufficientObservationThreshold: z.number().int().min(1).max(50).default(3),
     /** Minimum effective observations for 'emerging' evidence */
     emergingObservationThreshold: z.number().int().min(1).max(50).default(1),
+    /** Minimum distinct assessed items required before evidence is 'sufficient' or 'strong-observed-performance' */
+    minDistinctItemsForSufficient: z.number().int().min(1).max(20).default(2),
     /** Evidence weights by assessment item type (heuristic, uncalibrated) */
     itemTypeWeights: z
       .object({
@@ -207,7 +209,12 @@ export const MasteryEvidenceSchema = z.object({
   schemaVersion: z.literal(ADAPTIVE_SCHEMA_VERSION).default(ADAPTIVE_SCHEMA_VERSION),
   attemptId: StableIdSchema,
   itemId: StableIdSchema,
+  /** Content-derived canonical version fingerprint (distinct from itemSchemaVersion) */
   itemVersion: z.string().trim().min(1).default(ASSESSMENT_SCHEMA_VERSION),
+  itemContentVersion: z.string().trim().min(1).optional(),
+  itemSchemaVersion: z.string().trim().min(1).default(ASSESSMENT_SCHEMA_VERSION),
+  /** Canonical exposure identity resistant to superficial itemId/metadata renames */
+  exposureGroupKey: z.string().trim().min(1).optional(),
   itemType: z.enum(['mcq', 'seq', 'osce']),
   specialty: z.string().trim().min(1),
   topicId: TopicIdSchema,
@@ -224,18 +231,29 @@ export const MasteryEvidenceSchema = z.object({
   marksAvailable: z.number().positive(),
   isCorrect: z.boolean().nullable(),
   isPartialCredit: z.boolean().default(false),
+  responseOutcome: z
+    .enum(['answered', 'unanswered', 'deliberate-omission', 'pending-manual'])
+    .default('answered'),
+  /** Explicit monotonic revision sequence (0 = initial, 1+ = subsequent revisions) */
+  revisionSequence: z.number().int().nonnegative().default(0),
   /** Revision identifier when derived from a revised manual evaluation */
   revisionId: StableIdSchema.optional(),
   supersedesEvidenceId: StableIdSchema.optional(),
   supersededByEvidenceId: StableIdSchema.optional(),
-  /** Number of prior exposures to this exact itemId (1 = first exposure) */
+  /** Number of prior exposures to this item/exposure group (1 = first exposure) */
   itemExposureCount: z.number().int().min(1).default(1),
   /** Weight before repeated-item decay and final effective weight */
   baseWeight: z.number().nonnegative(),
   effectiveWeight: z.number().nonnegative(),
   selectedDistractorId: StableIdSchema.optional(),
+  /** Structured distractor identity namespaced by item content version and option identity */
+  distractorIdentityKey: z.string().trim().min(1).optional(),
   sourceDocumentIds: z.array(StableIdSchema).default([]),
+  /** Immutable original observation timestamp */
   observedAt: z.string().datetime({offset: true}),
+  /** Separate timestamp when this record was produced by an evaluation revision */
+  revisedAt: z.string().datetime({offset: true}).optional(),
+  isImportedUnverified: z.boolean().default(false),
   algorithmVersion: z.string().trim().min(1).default(ADAPTIVE_ALGORITHM_VERSION),
   medicallyReviewed: z.literal(false).default(false),
   clinicallyValidated: z.literal(false).default(false),
@@ -270,14 +288,19 @@ export const ConceptMasteryStateSchema = z.object({
   alpha: z.number().positive(),
   beta: z.number().positive(),
   observationCount: z.number().int().nonnegative(),
+  effectiveObservationCount: z.number().int().nonnegative().default(0),
+  distinctItemCount: z.number().int().nonnegative().default(0),
   effectiveObservationWeight: z.number().nonnegative(),
   correctCount: z.number().int().nonnegative(),
   incorrectCount: z.number().int().nonnegative(),
   partialCreditCount: z.number().int().nonnegative(),
+  unansweredCount: z.number().int().nonnegative().default(0),
+  deliberateOmissionCount: z.number().int().nonnegative().default(0),
   pendingEvaluationCount: z.number().int().nonnegative(),
   evidenceSufficiency: EvidenceSufficiencySchema,
   lastReviewedAt: z.string().datetime({offset: true}).optional(),
   lastAssessedAt: z.string().datetime({offset: true}).optional(),
+  lastAttemptedAt: z.string().datetime({offset: true}).optional(),
   reviewPriority: z.number().min(0).max(1).default(0),
   evidenceIds: z.array(StableIdSchema).default([]),
   medicallyValidated: z.literal(false).default(false),
@@ -294,16 +317,21 @@ export const TopicMasteryStateSchema = z.object({
   alpha: z.number().positive(),
   beta: z.number().positive(),
   observationCount: z.number().int().nonnegative(),
+  effectiveObservationCount: z.number().int().nonnegative().default(0),
+  distinctItemCount: z.number().int().nonnegative().default(0),
   effectiveObservationWeight: z.number().nonnegative(),
   correctCount: z.number().int().nonnegative(),
   incorrectCount: z.number().int().nonnegative(),
   partialCreditCount: z.number().int().nonnegative(),
+  unansweredCount: z.number().int().nonnegative().default(0),
+  deliberateOmissionCount: z.number().int().nonnegative().default(0),
   pendingEvaluationCount: z.number().int().nonnegative(),
   administeredObservationCount: z.number().int().nonnegative().default(0),
   practiceObservationCount: z.number().int().nonnegative().default(0),
   evidenceSufficiency: EvidenceSufficiencySchema,
   lastReviewedAt: z.string().datetime({offset: true}).optional(),
   lastAssessedAt: z.string().datetime({offset: true}).optional(),
+  lastAttemptedAt: z.string().datetime({offset: true}).optional(),
   reviewPriority: z.number().min(0).max(1).default(0),
   conceptIds: z.array(StableIdSchema).default([]),
   evidenceIds: z.array(StableIdSchema).default([]),
@@ -523,6 +551,11 @@ export const LearningRecommendationSchema = z.object({
   evidenceSufficiency: EvidenceSufficiencySchema,
   uncertainty: z.number().min(0).max(1),
   overrideEligible: z.boolean().default(false),
+  readinessStatus: z
+    .enum(['ready', 'blocked-by-prerequisite', 'resource-unavailable', 'awaiting-manual-grading'])
+    .default('ready'),
+  blockedByPrerequisiteIds: z.array(StableIdSchema).default([]),
+  resourceAvailability: z.enum(['available', 'unavailable', 'unknown']).default('unknown'),
   algorithmVersion: z.string().trim().min(1).default(ADAPTIVE_ALGORITHM_VERSION),
   medicallyReviewed: z.literal(false).default(false),
   clinicallyValidated: z.literal(false).default(false),
@@ -571,6 +604,20 @@ export const AdaptiveStudyPlanSchema = z.object({
     )
     .default([]),
   tradeOffExplanations: z.array(z.string().trim().min(1)).default([]),
+  feasible: z.boolean().default(true),
+  feasibilityIssues: z.array(z.string().trim().min(1)).default([]),
+  unfinishedTaskPortions: z
+    .array(
+      z.object({
+        recommendationId: StableIdSchema,
+        targetId: StableIdSchema,
+        title: z.string().trim().min(1),
+        scheduledMinutes: z.number().int().nonnegative(),
+        remainingMinutes: z.number().int().positive(),
+        reason: z.string().trim().min(1),
+      }),
+    )
+    .default([]),
   algorithmVersion: z.string().trim().min(1).default(ADAPTIVE_ALGORITHM_VERSION),
   generatedAt: z.string().datetime({offset: true}),
   clinicallyValidated: z.literal(false).default(false),
@@ -593,6 +640,7 @@ export const ReassessmentRecommendationSchema = z.object({
   selectedItemSummaries: z.array(
     z.object({
       itemId: StableIdSchema,
+      itemContentVersion: z.string().trim().min(1).optional(),
       itemType: z.enum(['mcq', 'seq', 'osce']),
       topicId: TopicIdSchema,
       conceptIds: z.array(StableIdSchema),
@@ -652,10 +700,24 @@ export const LearningEventSchema = z.object({
 export const LearningHistorySchema = z.object({
   learnerId: StableIdSchema,
   schemaVersion: z.literal(ADAPTIVE_SCHEMA_VERSION).default(ADAPTIVE_SCHEMA_VERSION),
+  profileSnapshot: LearnerProfileSchema.optional(),
+  initialTopics: z
+    .array(
+      z.object({
+        topicId: TopicIdSchema,
+        specialty: z.string().trim().min(1),
+        status: z.enum(['unknown', 'not-introduced', 'introduced']).default('unknown'),
+      }),
+    )
+    .default([]),
+  reviewCards: z.array(ReviewCardSchema).default([]),
   events: z.array(LearningEventSchema),
   evidenceRecords: z.array(MasteryEvidenceSchema),
   masteryUpdates: z.array(MasteryUpdateSchema),
   reviewEvents: z.array(ReviewEventSchema).default([]),
+  pendingManualEvaluationKeys: z.array(z.string().trim().min(1)).default([]),
+  unansweredItemKeys: z.array(z.string().trim().min(1)).default([]),
+  prerequisiteOverrideNodeIds: z.array(StableIdSchema).default([]),
   exportedAt: z.string().datetime({offset: true}).optional(),
   /** Explicitly distinguishes trusted server history from externally imported practice records */
   provenanceClass: z
@@ -671,12 +733,17 @@ export const LearnerKnowledgeStateSchema = z.object({
   policy: AdaptiveLearningPolicySchema,
   topicStates: z.record(TopicIdSchema, TopicMasteryStateSchema).default({}),
   conceptStates: z.record(StableIdSchema, ConceptMasteryStateSchema).default({}),
+  reviewCards: z.record(StableIdSchema, ReviewCardSchema).default({}),
   reviewStates: z.record(StableIdSchema, ReviewStateSchema).default({}),
   evidenceRecords: z.array(MasteryEvidenceSchema).default([]),
+  /** Unverified externally imported practice records kept separate from authoritative mastery */
+  importedPracticeEvidenceRecords: z.array(MasteryEvidenceSchema).default([]),
   masteryUpdates: z.array(MasteryUpdateSchema).default([]),
   events: z.array(LearningEventSchema).default([]),
-  /** Tracks pending manual evaluations by attemptId::itemId so they never count as incorrect */
+  /** Tracks pending manual evaluations by attemptId::itemId::topicId so they never count as incorrect */
   pendingManualEvaluationKeys: z.array(z.string().trim().min(1)).default([]),
+  /** Tracks unanswered/omitted items separately from mastery evidence */
+  unansweredItemKeys: z.array(z.string().trim().min(1)).default([]),
   /** Tracks learner/educator prerequisite skip overrides by nodeId */
   prerequisiteOverrideNodeIds: z.array(StableIdSchema).default([]),
   updatedAt: z.string().datetime({offset: true}),

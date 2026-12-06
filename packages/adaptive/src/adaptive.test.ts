@@ -381,8 +381,8 @@ describe('@medforge/adaptive deterministic engine', () => {
       preferences: {dailyAvailableMinutes: 60, maxSessionMinutes: 25, minBreakMinutes: 10},
       initialTopics: [
         {topicId: 'cardiac-anatomy', specialty: 'Cardiology'},
-        {topicId: 'cardiac-physiology', specialty: 'Cardiology'},
-        {topicId: 'cardiac-output', specialty: 'Cardiology'},
+        {topicId: 'renal-physiology', specialty: 'Nephrology'},
+        {topicId: 'biliary-surgery', specialty: 'Surgery'},
       ],
       now: FIXED_NOW,
     });
@@ -433,13 +433,13 @@ describe('@medforge/adaptive deterministic engine', () => {
     expect(snap.unassessedTopicsCount).toBe(3);
   });
 
-  it('passes all 12 synthetic adaptive simulation benchmark cases with 0 failures', () => {
+  it('passes all 33 synthetic adaptive simulation benchmark cases with 0 failures', () => {
     const report = runSyntheticAdaptiveBenchmark();
     expect(report.evaluationScope).toBe(
       'synthetic-software-evaluation-not-learning-efficacy-or-clinical-validation',
     );
-    expect(report.evaluatedCaseCount).toBe(12);
-    expect(report.passedCases).toBe(12);
+    expect(report.evaluatedCaseCount).toBe(33);
+    expect(report.passedCases).toBe(33);
     expect(report.failedCases).toBe(0);
     expect(report.deterministicReproducibilityPassed).toBe(true);
     expect(report.medicallyValidated).toBe(false);

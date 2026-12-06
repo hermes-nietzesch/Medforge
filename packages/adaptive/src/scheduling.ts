@@ -14,6 +14,7 @@ import {
   AdaptiveStudyPlan,
   AdaptiveStudyPlanSchema,
   AdaptiveStudySession,
+  AdaptiveStudySessionSchema,
   LearnerKnowledgeState,
   LearningGraph,
   LearningRecommendation,
@@ -54,6 +55,30 @@ interface TimeInterval {
   end: number;
 }
 
+function mergeOverlappingIntervals(intervals: readonly TimeInterval[]): {
+  merged: TimeInterval[];
+  hadOverlap: boolean;
+} {
+  if (intervals.length === 0) return {merged: [], hadOverlap: false};
+  const sorted = [...intervals].sort((a, b) => (a.start === b.start ? a.end - b.end : a.start - b.start));
+  const merged: TimeInterval[] = [{...sorted[0]!}];
+  let hadOverlap = false;
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    const curr = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (curr.start < last.end) {
+      hadOverlap = true;
+      last.end = Math.max(last.end, curr.end);
+    } else if (curr.start === last.end) {
+      last.end = Math.max(last.end, curr.end);
+    } else {
+      merged.push({...curr});
+    }
+  }
+  return {merged, hadOverlap};
+}
+
 function subtractIntervals(
   windows: readonly TimeInterval[],
   blocked: readonly TimeInterval[],
@@ -75,13 +100,80 @@ function subtractIntervals(
 }
 
 /**
+ * Independently validates a generated AdaptiveStudyPlan for session overlaps,
+ * exact duration boundaries, break/study minute totals, and capacity consistency.
+ */
+export function validateAdaptiveStudyPlan(plan: AdaptiveStudyPlan): {
+  valid: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  const seenIds = new Set<string>();
+  const sorted = [...plan.sessions].sort(
+    (a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime),
+  );
+
+  let studySum = 0;
+  let breakSum = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const s = sorted[i]!;
+    if (seenIds.has(s.id)) {
+      errors.push(`Duplicate session ID "${s.id}" in study plan.`);
+    }
+    seenIds.add(s.id);
+
+    const start = parseTimeToMinutes(s.startTime);
+    const end = parseTimeToMinutes(s.endTime);
+    if (end <= start) {
+      errors.push(`Session "${s.id}" has reversed or zero-length interval (${s.startTime}-${s.endTime}).`);
+    }
+    if (end - start !== s.durationMinutes) {
+      errors.push(
+        `Session "${s.id}" durationMinutes (${s.durationMinutes}) does not match interval (${end - start}).`,
+      );
+    }
+
+    if (s.sessionType === 'break') breakSum += s.durationMinutes;
+    else studySum += s.durationMinutes;
+
+    if (i > 0) {
+      const prev = sorted[i - 1]!;
+      const prevEnd = parseTimeToMinutes(prev.endTime);
+      if (start < prevEnd) {
+        errors.push(`Session "${s.id}" overlaps with previous session "${prev.id}".`);
+      }
+    }
+  }
+
+  if (studySum !== plan.scheduledStudyMinutes) {
+    errors.push(
+      `scheduledStudyMinutes (${plan.scheduledStudyMinutes}) does not match sum of study sessions (${studySum}).`,
+    );
+  }
+  if (breakSum !== plan.scheduledBreakMinutes) {
+    errors.push(
+      `scheduledBreakMinutes (${plan.scheduledBreakMinutes}) does not match sum of break sessions (${breakSum}).`,
+    );
+  }
+  if (plan.feasible && plan.scheduledStudyMinutes > plan.availableStudyMinutes) {
+    errors.push(
+      `Plan marked feasible=true but scheduledStudyMinutes (${plan.scheduledStudyMinutes}) exceeds availableStudyMinutes (${plan.availableStudyMinutes}).`,
+    );
+  }
+
+  return {valid: errors.length === 0, errors};
+}
+
+/**
  * Generates a feasible, non-overlapping personalized AdaptiveStudyPlan extending
- * `@medforge/core`'s `calculateAvailableStudyBlocks` time engine.
- * - Respects `dailyAvailableMinutes`, clinical posting windows, `maxSessionMinutes`,
- *   `minBreakMinutes`, and manually `lockedSessions`.
- * - Prioritizes overdue spaced-repetition reviews and prerequisite topological order.
- * - Explicitly reports `unscheduledTasks` and `tradeOffExplanations` whenever capacity
- *   is insufficient rather than silently overloading the learner's day.
+ * `@medforge/core`'s `calculateAvailableStudyTime` engine.
+ * - Validates preferred study windows (rejecting reversed/invalid intervals, merging overlaps).
+ * - Validates clinical posting intervals.
+ * - Validates locked sessions (unique IDs, valid duration, zero overlap, zero conflict with postings).
+ * - Reports `feasible: false` with explicit `feasibilityIssues` if locked sessions exceed daily budget.
+ * - Includes locked breaks in `scheduledBreakMinutes` and respects `minBreakMinutes` around locked study sessions.
+ * - Reports unfinished task portions explicitly whenever a task is shortened to fit remaining budget.
+ * - Independently validates the final plan before returning.
  */
 export function generateAdaptiveStudyPlan(
   state: LearnerKnowledgeState,
@@ -89,25 +181,51 @@ export function generateAdaptiveStudyPlan(
 ): AdaptiveStudyPlan {
   const nowDate = (options.now ?? (() => new Date()))();
   const prefs = state.profile.preferences;
-  const recommendations =
-    options.recommendations ??
-    generateLearningRecommendations(state, {graph: options.graph, now: () => nowDate});
+  const tradeOffExplanations: string[] = [];
+  const feasibilityIssues: string[] = [];
+  const unfinishedTaskPortions: AdaptiveStudyPlan['unfinishedTaskPortions'] = [];
 
-  // Determine available time windows using @medforge/core calculateAvailableStudyBlocks
+  // 1. Validate clinical posting interval
+  if (
+    (prefs.clinicalPostingStart && !prefs.clinicalPostingEnd) ||
+    (!prefs.clinicalPostingStart && prefs.clinicalPostingEnd)
+  ) {
+    throw new Error(
+      'Both clinicalPostingStart and clinicalPostingEnd must be provided together.',
+    );
+  }
+  let postingInterval: TimeInterval | undefined;
+  if (prefs.clinicalPostingStart && prefs.clinicalPostingEnd) {
+    const pStart = parseTimeToMinutes(prefs.clinicalPostingStart);
+    const pEnd = parseTimeToMinutes(prefs.clinicalPostingEnd);
+    if (pEnd <= pStart) {
+      throw new Error(
+        `Invalid clinical posting interval: end (${prefs.clinicalPostingEnd}) must be after start (${prefs.clinicalPostingStart}).`,
+      );
+    }
+    postingInterval = {start: pStart, end: pEnd};
+  }
+
+  // 2. Validate & merge preferred study windows
   let rawWindows: TimeInterval[];
   if (prefs.preferredStudyWindows.length > 0) {
-    rawWindows = prefs.preferredStudyWindows.map((w) => ({
-      start: parseTimeToMinutes(w.startTime),
-      end: parseTimeToMinutes(w.endTime),
-    }));
-    if (prefs.clinicalPostingStart && prefs.clinicalPostingEnd) {
-      rawWindows = subtractIntervals(rawWindows, [
-        {
-          start: parseTimeToMinutes(prefs.clinicalPostingStart),
-          end: parseTimeToMinutes(prefs.clinicalPostingEnd),
-        },
-      ]);
+    const parsedPreferred: TimeInterval[] = prefs.preferredStudyWindows.map((w, idx) => {
+      const start = parseTimeToMinutes(w.startTime);
+      const end = parseTimeToMinutes(w.endTime);
+      if (end <= start) {
+        throw new Error(
+          `Invalid preferred study window #${idx + 1}: endTime (${w.endTime}) must be after startTime (${w.startTime}).`,
+        );
+      }
+      return {start, end};
+    });
+    const {merged, hadOverlap} = mergeOverlappingIntervals(parsedPreferred);
+    if (hadOverlap) {
+      tradeOffExplanations.push(
+        'Overlapping preferred study windows were merged into non-overlapping intervals to prevent double-scheduling.',
+      );
     }
+    rawWindows = postingInterval ? subtractIntervals(merged, [postingInterval]) : merged;
   } else {
     const postingStart = prefs.clinicalPostingStart ?? '08:00';
     const postingEnd = prefs.clinicalPostingEnd ?? '15:00';
@@ -123,20 +241,85 @@ export function generateAdaptiveStudyPlan(
     }));
   }
 
-  // Preserve manually locked sessions & subtract their intervals so nothing overlaps
-  const locked = (options.lockedSessions ?? []).map((s) => ({...s, locked: true}));
-  const lockedIntervals: TimeInterval[] = locked.map((s) => ({
-    start: parseTimeToMinutes(s.startTime),
-    end: parseTimeToMinutes(s.endTime),
-  }));
-  const freeWindows = subtractIntervals(rawWindows, lockedIntervals);
+  // 3. Validate locked sessions strictly
+  const locked: AdaptiveStudySession[] = [];
+  const lockedIds = new Set<string>();
+  for (const rawLocked of options.lockedSessions ?? []) {
+    const sess = AdaptiveStudySessionSchema.parse({...rawLocked, locked: true});
+    if (lockedIds.has(sess.id)) {
+      throw new Error(`Duplicate locked session identifier "${sess.id}".`);
+    }
+    lockedIds.add(sess.id);
 
-  const lockedStudyMinutes = locked
+    const start = parseTimeToMinutes(sess.startTime);
+    const end = parseTimeToMinutes(sess.endTime);
+    if (end <= start) {
+      throw new Error(
+        `Locked session "${sess.id}" has reversed or zero-length interval (${sess.startTime}-${sess.endTime}).`,
+      );
+    }
+    if (end - start !== sess.durationMinutes) {
+      throw new Error(
+        `Locked session "${sess.id}" durationMinutes (${sess.durationMinutes}) does not match time boundaries (${end - start}).`,
+      );
+    }
+    if (postingInterval && start < postingInterval.end && end > postingInterval.start) {
+      throw new Error(
+        `Locked session "${sess.id}" (${sess.startTime}-${sess.endTime}) conflicts with clinical posting (${prefs.clinicalPostingStart}-${prefs.clinicalPostingEnd}).`,
+      );
+    }
+    locked.push(sess);
+  }
+
+  // Reject overlapping locked sessions
+  const sortedLocked = [...locked].sort(
+    (a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime),
+  );
+  for (let i = 1; i < sortedLocked.length; i += 1) {
+    const prev = sortedLocked[i - 1]!;
+    const curr = sortedLocked[i]!;
+    if (parseTimeToMinutes(curr.startTime) < parseTimeToMinutes(prev.endTime)) {
+      throw new Error(
+        `Locked session "${curr.id}" (${curr.startTime}-${curr.endTime}) overlaps with locked session "${prev.id}" (${prev.startTime}-${prev.endTime}).`,
+      );
+    }
+  }
+
+  // Subtract locked intervals (and buffer adjacent to locked study sessions for mandatory breaks)
+  const blockedForNewSessions: TimeInterval[] = sortedLocked.map((s) => {
+    const start = parseTimeToMinutes(s.startTime);
+    const end = parseTimeToMinutes(s.endTime);
+    if (s.sessionType === 'break') {
+      return {start, end};
+    }
+    return {
+      start: Math.max(0, start - prefs.minBreakMinutes),
+      end: Math.min(24 * 60 - 1, end + prefs.minBreakMinutes),
+    };
+  });
+  const freeWindows = subtractIntervals(rawWindows, blockedForNewSessions);
+
+  const lockedStudyMinutes = sortedLocked
     .filter((s) => s.sessionType !== 'break')
+    .reduce((acc, s) => acc + s.durationMinutes, 0);
+  const lockedBreakMinutes = sortedLocked
+    .filter((s) => s.sessionType === 'break')
     .reduce((acc, s) => acc + s.durationMinutes, 0);
 
   const maxStudyBudget = Math.max(0, prefs.dailyAvailableMinutes);
   let remainingStudyBudget = Math.max(0, maxStudyBudget - lockedStudyMinutes);
+  let feasible = true;
+
+  if (lockedStudyMinutes > maxStudyBudget) {
+    feasible = false;
+    const msg = `Locked study sessions (${lockedStudyMinutes} min) exceed the daily available study budget (${maxStudyBudget} min) by ${lockedStudyMinutes - maxStudyBudget} min.`;
+    feasibilityIssues.push(msg);
+    tradeOffExplanations.push(msg);
+  }
+
+  const recommendations =
+    options.recommendations ??
+    generateLearningRecommendations(state, {graph: options.graph, now: () => nowDate});
 
   // Order tasks: overdue reviews first, then prerequisite topological order, then priority desc
   const topoRank = new Map<string, number>();
@@ -151,7 +334,8 @@ export function generateAdaptiveStudyPlan(
     .filter(
       (r) =>
         r.actionType !== 'wait-for-manual-evaluation' &&
-        r.actionType !== 'request-additional-sources',
+        r.actionType !== 'request-additional-sources' &&
+        r.readinessStatus !== 'blocked-by-prerequisite',
     )
     .sort((a, b) => {
       const aReview = a.actionType === 'review-existing-topic' ? 0 : 1;
@@ -165,36 +349,34 @@ export function generateAdaptiveStudyPlan(
       return b.priority === a.priority ? a.id.localeCompare(b.id) : b.priority - a.priority;
     });
 
-  const sessions: AdaptiveStudySession[] = [...locked];
+  const sessions: AdaptiveStudySession[] = [...sortedLocked];
   const unscheduledTasks: AdaptiveStudyPlan['unscheduledTasks'] = [];
-  const tradeOffExplanations: string[] = [];
 
   let windowIdx = 0;
   let cursor = freeWindows[0]?.start ?? 0;
   let scheduledStudyMinutes = lockedStudyMinutes;
-  let scheduledBreakMinutes = 0;
+  let scheduledBreakMinutes = lockedBreakMinutes;
   let seqNum = 1;
 
   for (const rec of orderedRecs) {
-    const desiredMinutes = Math.min(
-      prefs.maxSessionMinutes,
-      Math.max(15, rec.estimatedDurationMinutes ?? 25),
-    );
+    const rawEstimated = Math.max(15, rec.estimatedDurationMinutes ?? 25);
+    const desiredMinutes = Math.min(prefs.maxSessionMinutes, rawEstimated);
 
-    if (remainingStudyBudget < 15) {
+    if (!feasible || remainingStudyBudget < 15) {
       unscheduledTasks.push({
         recommendationId: rec.id,
         targetId: rec.targetId,
         title: rec.title,
-        estimatedDurationMinutes: desiredMinutes,
-        reason: `Daily available study budget (${maxStudyBudget} min) reached; rest and sleep windows preserved.`,
+        estimatedDurationMinutes: rawEstimated,
+        reason: !feasible
+          ? 'Daily budget already exceeded by locked sessions.'
+          : `Daily available study budget (${maxStudyBudget} min) reached; rest and sleep windows preserved.`,
       });
       continue;
     }
 
     const allocatedMinutes = Math.min(desiredMinutes, remainingStudyBudget);
 
-    // Find next free window that fits allocatedMinutes
     let placed = false;
     while (windowIdx < freeWindows.length) {
       const win = freeWindows[windowIdx]!;
@@ -219,6 +401,21 @@ export function generateAdaptiveStudyPlan(
         scheduledStudyMinutes += allocatedMinutes;
         remainingStudyBudget -= allocatedMinutes;
         placed = true;
+
+        // Explicitly report any unfinished portion if shortened by maxSessionMinutes or budget
+        if (allocatedMinutes < rawEstimated) {
+          unfinishedTaskPortions.push({
+            recommendationId: rec.id,
+            targetId: rec.targetId,
+            title: rec.title,
+            scheduledMinutes: allocatedMinutes,
+            remainingMinutes: rawEstimated - allocatedMinutes,
+            reason:
+              allocatedMinutes < desiredMinutes
+                ? `Shortened to fit remaining daily budget (${allocatedMinutes}/${rawEstimated} min scheduled).`
+                : `Capped by maxSessionMinutes (${prefs.maxSessionMinutes} min); schedule remaining ${rawEstimated - allocatedMinutes} min in a follow-up block.`,
+          });
+        }
 
         // Insert mandatory rest break if another session can still follow in this window
         if (remainingStudyBudget >= 15 && cursor + prefs.minBreakMinutes + 15 <= win.end) {
@@ -250,8 +447,8 @@ export function generateAdaptiveStudyPlan(
         recommendationId: rec.id,
         targetId: rec.targetId,
         title: rec.title,
-        estimatedDurationMinutes: desiredMinutes,
-        reason: 'Insufficient contiguous free window outside clinical postings and locked sessions.',
+        estimatedDurationMinutes: rawEstimated,
+        reason: 'Insufficient contiguous free window outside clinical postings, locked sessions, and required breaks.',
       });
     }
   }
@@ -263,18 +460,23 @@ export function generateAdaptiveStudyPlan(
       `${unscheduledTasks.length} recommended task(s) were left unscheduled to respect your ${maxStudyBudget}-minute daily study budget and rest breaks.`,
     );
   }
+  if (unfinishedTaskPortions.length > 0) {
+    tradeOffExplanations.push(
+      `${unfinishedTaskPortions.length} scheduled task(s) have explicit remaining portions deferred to future sessions.`,
+    );
+  }
   if (orderedRecs.some((r) => r.actionType === 'review-existing-topic')) {
     tradeOffExplanations.push(
       'Due spaced-repetition reviews were scheduled ahead of new foundational material.',
     );
   }
-  if (locked.length > 0) {
+  if (sortedLocked.length > 0) {
     tradeOffExplanations.push(
-      `Preserved ${locked.length} manually locked session(s) without overlapping newly generated blocks.`,
+      `Preserved ${sortedLocked.length} manually locked session(s) without overlapping newly generated blocks.`,
     );
   }
 
-  return AdaptiveStudyPlanSchema.parse({
+  const plan = AdaptiveStudyPlanSchema.parse({
     id: `plan-${state.learnerId}-${options.planDate}`,
     learnerId: state.learnerId,
     planDate: options.planDate,
@@ -284,9 +486,19 @@ export function generateAdaptiveStudyPlan(
     sessions,
     unscheduledTasks,
     tradeOffExplanations,
+    feasible,
+    feasibilityIssues,
+    unfinishedTaskPortions,
     algorithmVersion: ADAPTIVE_ALGORITHM_VERSION,
     generatedAt: nowDate.toISOString(),
     clinicallyValidated: false,
     disclaimer: ADAPTIVE_EDUCATIONAL_DISCLAIMER,
   });
+
+  const finalCheck = validateAdaptiveStudyPlan(plan);
+  if (!finalCheck.valid) {
+    throw new Error(`Generated study plan failed independent validation: ${finalCheck.errors.join(' ')}`);
+  }
+
+  return plan;
 }

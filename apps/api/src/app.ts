@@ -35,7 +35,6 @@ import {
 } from '@medforge/providers-server';
 import {
   AIProviderRequestSchema,
-  AdaptiveLearningPolicyPatchSchema,
   AdaptiveStudySessionSchema,
   AssessmentAdministrationPolicySchema,
   AssessmentBlueprintSchema,
@@ -47,6 +46,7 @@ import {
   KnowledgeObjectSchema,
   LearnerPreferencesSchema,
   LearningGraphSchema,
+  LearningHistorySchema,
   ManualEvaluationInputSchema,
   NegativeMarkingPolicySchema,
   RetrievalQuerySchema,
@@ -229,26 +229,52 @@ const AssessmentAttemptEvaluateBodySchema = z.object({
   evaluations: z.array(ManualEvaluationInputSchema).min(1).max(200),
 });
 
-const AdaptiveLearnerCreateBodySchema = z.object({
-  learnerId: StableIdSchema.optional(),
-  displayLabel: z.string().trim().min(1).max(80).optional(),
-  trainingStage: z
-    .enum(['pre-clinical', 'clinical-clerkship', 'exam-candidate', 'self-directed'])
-    .optional(),
-  targetSpecialties: z.array(z.string().trim().min(1)).max(20).optional(),
-  preferences: LearnerPreferencesSchema.partial().optional(),
-  policy: AdaptiveLearningPolicyPatchSchema.optional(),
-  initialTopics: z
-    .array(
-      z.object({
-        topicId: TopicIdSchema,
-        specialty: z.string().trim().min(1),
-        status: z.enum(['unknown', 'not-introduced']).optional(),
-      }),
-    )
-    .max(50)
-    .optional(),
-});
+const AdaptiveLearnerCreateBodySchema = z
+  .object({
+    learnerId: StableIdSchema.optional(),
+    displayLabel: z.string().trim().min(1).max(80).optional(),
+    trainingStage: z
+      .enum(['pre-clinical', 'clinical-clerkship', 'exam-candidate', 'self-directed'])
+      .optional(),
+    targetSpecialties: z.array(z.string().trim().min(1)).max(20).optional(),
+    preferences: LearnerPreferencesSchema.partial().optional(),
+    initialTopics: z
+      .array(
+        z.object({
+          topicId: TopicIdSchema,
+          specialty: z.string().trim().min(1),
+          status: z.enum(['unknown', 'not-introduced']).optional(),
+        }),
+      )
+      .max(50)
+      .optional(),
+  })
+  .strict();
+
+const AdaptiveStudyEventBodySchema = z
+  .object({
+    eventId: StableIdSchema.optional(),
+    eventType: z.enum([
+      'material-viewed',
+      'learning-objective-introduced',
+      'study-session-completed',
+      'recommendation-accepted',
+      'recommendation-dismissed',
+    ]),
+    topicId: TopicIdSchema.optional(),
+    specialty: z.string().trim().min(1).optional(),
+    sourceDocumentId: StableIdSchema.optional(),
+    recommendationId: StableIdSchema.optional(),
+    metadata: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  })
+  .strict();
+
+const AdaptiveImportHistoryBodySchema = z
+  .object({
+    history: LearningHistorySchema,
+    confirmOverwriteAuthoritative: z.boolean().optional(),
+  })
+  .strict();
 
 const AdaptiveAssessmentEvidenceBodySchema = z
   .object({
@@ -277,7 +303,10 @@ function mapProviderErrorStatus(
   ) {
     return 404;
   }
-  if (error.structured.code === 'DRAFT_AUTHORIZATION_ALREADY_USED') {
+  if (
+    error.structured.code === 'DRAFT_AUTHORIZATION_ALREADY_USED' ||
+    error.structured.code === 'ATTEMPT_OWNERSHIP_CONFLICT'
+  ) {
     return 409;
   }
   if (
@@ -285,6 +314,8 @@ function mapProviderErrorStatus(
     error.structured.code === 'EXAMINER_AUTHORIZATION_NOT_CONFIGURED' ||
     error.structured.code === 'AUTHOR_AUTHORIZATION_REQUIRED' ||
     error.structured.code === 'AUTHOR_AUTHORIZATION_NOT_CONFIGURED' ||
+    error.structured.code === 'ADMIN_AUTHORIZATION_REQUIRED' ||
+    error.structured.code === 'ADMIN_AUTHORIZATION_NOT_CONFIGURED' ||
     error.structured.code === 'DRAFT_WORKFLOW_MISMATCH'
   ) {
     return 403;
@@ -2089,9 +2120,88 @@ export function createApp(
       const result = learnerStore.ingestTrustedAssessmentAttempt(
         c.req.param('id'),
         learnerToken,
-        {attempt: trusted.attempt, assessmentMode: trusted.mode},
+        {
+          attempt: trusted.attempt,
+          assessmentMode: trusted.mode,
+          ownerLearnerId: trusted.ownerLearnerId,
+        },
       );
       return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/v1/adaptive/learners/:id/events', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    const parsedBody = AdaptiveStudyEventBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_STUDY_EVENT_REQUEST',
+        message: 'Request payload failed passive study event schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const result = learnerStore.recordStudyEvent(c.req.param('id'), learnerToken, parsedBody.data);
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/v1/adaptive/learners/:id/import', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    const parsedBody = AdaptiveImportHistoryBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_LEARNING_HISTORY',
+        message: 'Request payload failed learning history import schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const state = learnerStore.importPracticeHistory(
+        c.req.param('id'),
+        learnerToken,
+        parsedBody.data.history,
+        {confirmOverwriteAuthoritative: parsedBody.data.confirmOverwriteAuthoritative},
+      );
+      return c.json({state}, 200);
     } catch (err) {
       if (err instanceof ProviderError) {
         return c.json({error: err.structured}, mapProviderErrorStatus(err));

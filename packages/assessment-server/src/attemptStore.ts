@@ -65,6 +65,7 @@ export type LearnerAttemptResultsView = ProjectedAttemptResults;
 interface StoredAttemptRecord {
   attempt: AssessmentAttempt;
   mode: 'administered' | 'practice';
+  ownerLearnerId?: string;
   learnerTokenHash: string;
   createdAtMs: number;
   expiresAtMs: number;
@@ -182,6 +183,7 @@ export class InMemoryAssessmentAttemptStore {
     this.records.set(attemptId, {
       attempt: started,
       mode,
+      ownerLearnerId: (input as CreateServerAttemptInput & {ownerLearnerId?: string}).ownerLearnerId,
       learnerTokenHash: hashToken(learnerAccessToken),
       createdAtMs,
       expiresAtMs,
@@ -269,12 +271,13 @@ export class InMemoryAssessmentAttemptStore {
   getTrustedAttemptForLearner(
     attemptId: string,
     learnerToken: string | undefined,
-  ): {attempt: AssessmentAttempt; mode: 'administered' | 'practice'} {
+  ): {attempt: AssessmentAttempt; mode: 'administered' | 'practice'; ownerLearnerId?: string} {
     assertAssessmentServerRuntime('getTrustedAttemptForLearner');
     const record = this.requireAuthorizedRecord(attemptId, learnerToken, 'learner');
     return {
       attempt: structuredClone(record.attempt),
       mode: record.mode,
+      ownerLearnerId: record.ownerLearnerId,
     };
   }
 
