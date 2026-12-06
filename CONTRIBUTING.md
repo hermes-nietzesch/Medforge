@@ -41,7 +41,9 @@ npm run examples
    - `@medforge/knowledge` stays credential-free and pure TypeScript, depending only on `@medforge/schemas` and `@medforge/core`.
    - `@medforge/knowledge-server` owns `pdfjs-dist` binary PDF parsing and optional AI enrichment via `AIOrchestrator` and may never be imported by `@medforge/web`.
    - `@medforge/assessment` stays pure, credential-free, and browser-safe (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`).
-   - `@medforge/assessment-server` owns server-only AI assessment generation and answer-key isolated attempt storage and may never be imported by `@medforge/web`.
+   - `@medforge/assessment-server` owns server-only AI assessment generation and answer-key isolated draft/attempt storage and may never be imported by `@medforge/web`.
+   - `@medforge/adaptive` stays pure, deterministic, offline, and browser-safe (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`).
+   - `@medforge/adaptive-server` owns authenticated server-side learner state and trusted assessment evidence ingestion and may never be imported by `@medforge/web`.
    - `@medforge/providers` stays credential-free and may depend only on `@medforge/schemas`.
    - Live vendor SDK adapters belong exclusively in `@medforge/providers-server` and may never be imported by `@medforge/web`.
 2. **Never expose secrets in client bundles or logs:**

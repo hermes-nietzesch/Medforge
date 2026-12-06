@@ -66,6 +66,7 @@ jobs:
             "@medforge/providers-server" \
             "@medforge/knowledge-server" \
             "@medforge/assessment-server" \
+            "@medforge/adaptive-server" \
             "@anthropic-ai/sdk" \
             "@google/genai" \
             "GoogleGenAI" \

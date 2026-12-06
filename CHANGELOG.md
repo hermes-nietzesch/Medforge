@@ -5,7 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 3: Source-Grounded Medical Assessment Engine (`feat/medical-assessment-engine`)
+## [Unreleased] — Sprint 4: Adaptive Learning & Learner Intelligence Engine (`feat/adaptive-learning-engine`)
+
+### Added
+
+- `@medforge/adaptive`: Pure deterministic, offline adaptive learning engine implementing bounded weighted Beta-Bernoulli mastery estimation (`mastery.ts`, uniform $\text{Beta}(1, 1)$ prior, explicit $\sigma$ uncertainty, `null` cold-start mastery, repeated-item decay/cap), learner state & progress snapshots (`learnerModel.ts`), server-trusted assessment evidence ingestion with idempotent deduplication and deterministic revision superseding (`evidenceUpdates.ts`), validated DAG prerequisite graphs with cycle detection and topological sorting (`learningGraph.ts`), 8-category knowledge gap detection (`knowledgeGaps.ts`), bounded idempotent SM-2 spaced repetition with outcome origin separation (`spacedRepetition.ts`), 6-component bounded learning prioritization (`prioritization.ts`), 11-action explainable recommendations (`recommendations.ts`), realistic daily study planning extending `@medforge/core` (`scheduling.ts`), metadata-only targeted reassessment selection (`reassessment.ts`, zero answer-key leakage), append-only learning history export & replay (`learningHistory.ts`), and a 12-case synthetic adaptive benchmark (`simulations.ts`).
+- `@medforge/adaptive-server`: Server-only `assertAdaptiveServerRuntime` and `InMemoryAdaptiveLearnerStore` with SHA-256 hashed 192-bit `learnerAccessToken` (`timingSafeEqual`), server-side assessment attempt resolution via `@medforge/assessment-server` (`getTrustedAttemptForLearner`), practice-only history import safeguards (`treatImportedAsPracticeOnly: true`), and bounded capacity/TTL/deletion controls.
+- Extended `@medforge/schemas` (`packages/schemas/src/adaptive.ts`, `ADAPTIVE_SCHEMA_VERSION = '1.0.0'`) with 25 adaptive learning data contracts including `AdaptiveLearningPolicy`, `LearnerProfile`, `LearnerKnowledgeState`, `TopicMasteryState`, `LearningGraph`, `KnowledgeGap`, `ReviewState`, `LearningPriority`, `LearningRecommendation`, `AdaptiveStudyPlan`, `ReassessmentRecommendation`, and `LearnerProgressSnapshot`.
+- Eight `@medforge/api` adaptive endpoints (`/api/v1/adaptive/learners`, `GET /learners/:id`, `POST /learners/:id/evidence/assessment`, `POST /learners/:id/reviews`, `POST /learners/:id/plan`, `GET /learners/:id/export`, `POST /learners/:id/import`, `DELETE /learners/:id`) plus `/api/v1/capabilities` adaptive metadata and CORS `DELETE`/`X-Learner-Token` support.
+- Beginner onboarding & adaptive study pathway card (`AdaptivePathwayCard.tsx`, `adaptiveClient.ts`) in `@medforge/web` `DashboardScreen` with zero automatic API calls on mount, explicit uncertainty & evidence basis disclosure, and Vite/CI negative bundle enforcement blocking `@medforge/adaptive-server`.
+- Thirteen offline Sprint 4 developer examples (`examples/adaptive-*.ts`) verified across all 35 examples in `npm run examples` and `examples.test.ts`.
+- Sprint 4 documentation (`docs/ADAPTIVE_LEARNING_ENGINE.md`, `docs/LEARNER_KNOWLEDGE_MODEL.md`, `docs/MASTERY_ESTIMATION.md`, `docs/LEARNING_PREREQUISITES.md`, `docs/SPACED_REPETITION.md`, `docs/LEARNING_PRIORITIZATION.md`, `docs/PERSONALIZED_STUDY_PLANNING.md`, `docs/ADAPTIVE_LEARNING_BENCHMARKS.md`, `docs/LEARNER_DATA_SECURITY.md`, `docs/decisions/0005-explainable-adaptive-learning-engine.md`).
+
+### Changed
+
+- Merged Sprint 3 (`feat/medical-assessment-engine`, `f9e6ee3`) into `main` (`ee26c59`).
+- Added `getTrustedAttemptForLearner(attemptId, learnerToken)` to `@medforge/assessment-server` (`InMemoryAssessmentAttemptStore`) for server-side verified evidence handoff.
+- **Sprint 4 Adaptive Learning Integrity & Functional Closeout:**
+  - Excluded unanswered MCQs and missing SEQ/OSCE responses from mastery estimation while tracking `unansweredCount`/`deliberateOmissionCount` separately; enforced monotonic `revisionSequence` ordering (`0, 1, 2` vs `2, 0, 1` converge identically), immutable `observedAt` with separate `revisedAt`, conflicting-revision rejection, and stale pending-grade protection.
+  - Added canonical content-version fingerprinting (`computeItemContentVersion`, `computeExposureGroupKey`, `buildDistractorIdentityKey`, `buildStructuredEvidenceId` in `packages/adaptive/src/itemIdentity.ts`) distinct from `itemSchemaVersion`, namespaced distractor misconceptions by `(itemContentVersion, optionId)`, reconciled `evidenceSufficiency` with `effectiveObservationCount` and `minDistinctItemsForSufficient`, and excluded zero-weight repeats from weakness/misconception inference.
+  - Enforced exclusive atomic learner-to-assessment ownership bindings (`409 ATTEMPT_OWNERSHIP_CONFLICT`, tombstoned on learner deletion until TTL), server-controlled `authoritativePolicy` rejecting learner overrides, quarantined untrusted practice history imports (`importUntrustedPracticeHistory`) with independent array bounds, full review-card export/replay round-trip rejecting missing cards, and self-reported-only learner review provenance with future-dated & cross-card duplicate rejection.
+  - Fixed multi-level prerequisite chain traversal (`learningGraph.ts`) and consistent shared-prerequisite blocking (`recommendations.ts`), resource/assessment inventory honesty, scheduling feasibility validation (`validateAdaptiveStudyPlan`, overlapping window merging, locked-session validation, `feasible: false` over-budget reporting, `unfinishedTaskPortions`), completed the 12-step vertical slice in `AdaptivePathwayCard` with session-scoped `AdaptiveSessionProvider`, and expanded `runSyntheticAdaptiveBenchmark` from 12 to **33** synthetic verification cases (`33/33` passing).
+- Extended Vite bundler guards, `boundaries.test.ts` (12 workspaces + 35 examples), `ci.yml` bundle scan, and root scripts (`0.6.0-dev`).
+
+## [0.5.0-dev] — Sprint 3: Source-Grounded Medical Assessment Engine (Merged to `main` at `ee26c59`)
 
 ### Added
 

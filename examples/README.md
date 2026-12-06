@@ -19,7 +19,7 @@ npm run build:packages
 npm run examples
 ```
 
-This executes all twenty-two offline examples (Zero API keys required):
+This executes all thirty-five offline examples (Zero API keys required):
 
 1. `examples/study-time-calculator.ts` — normalizes synthetic study topics and computes free study blocks via `@medforge/core`.
 2. `examples/assessment-scorer.ts` — validates synthetic MCQs and learner responses via `@medforge/schemas` and computes score breakdowns via `@medforge/core`.
@@ -43,6 +43,19 @@ This executes all twenty-two offline examples (Zero API keys required):
 20. `examples/assessment-performance-summary.ts` — aggregates educational summary metrics across specialty and difficulty buckets (`clinicallyValidated: false`).
 21. `examples/assessment-quality-benchmark.ts` — executes `runSyntheticAssessmentQualityBenchmark()` across all 14 synthetic quality cases.
 22. `examples/assessment-mock-ai-proposal.ts` — runs mock AI assessment generation via `generateAssessmentWithOrchestrator` in `@medforge/assessment-server`.
+23. `examples/adaptive-beginner-init.ts` — initializes a zero-history beginner learner via `@medforge/adaptive` (`masteryScore: null`, high uncertainty).
+24. `examples/adaptive-mcq-evidence.ts` — ingests MCQ attempt evidence and computes bounded Beta-Bernoulli mastery and uncertainty updates.
+25. `examples/adaptive-manual-evaluation.ts` — demonstrates excluding pending manual SEQ/OSCE evaluations until examiner-scored.
+26. `examples/adaptive-score-revision.ts` — demonstrates deterministic superseding when an examiner revises a manual score.
+27. `examples/adaptive-duplicate-detection.ts` — demonstrates idempotent deduplication when the same attempt is re-ingested.
+28. `examples/adaptive-learning-graph.ts` — validates a directed prerequisite graph, checks cycles, sorts topologically, and computes foundation-first readiness.
+29. `examples/adaptive-knowledge-gaps.ts` — detects structured knowledge gaps across unassessed, weak, prerequisite, overdue, and pending categories.
+30. `examples/adaptive-spaced-repetition.ts` — runs bounded deterministic SM-2 spaced repetition review scheduling with lapse recovery.
+31. `examples/adaptive-recommendations.ts` — generates ranked, explainable study recommendations across prerequisites, gaps, and due reviews.
+32. `examples/adaptive-study-schedule.ts` — builds a realistic daily study plan respecting clinical postings, breaks, locked sessions, and overflow trade-offs.
+33. `examples/adaptive-reassessment.ts` — selects targeted reassessment items with metadata-only summaries (zero answer-key leakage).
+34. `examples/adaptive-history-replay.ts` — exports and deterministically replays append-only learning history with exact state reproduction.
+35. `examples/adaptive-benchmark.ts` — executes `runSyntheticAdaptiveBenchmark()` across all 12 synthetic learner profiles and adversarial checks.
 
 ## Run Individual Examples
 

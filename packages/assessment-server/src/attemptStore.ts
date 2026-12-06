@@ -65,6 +65,7 @@ export type LearnerAttemptResultsView = ProjectedAttemptResults;
 interface StoredAttemptRecord {
   attempt: AssessmentAttempt;
   mode: 'administered' | 'practice';
+  ownerLearnerId?: string;
   learnerTokenHash: string;
   createdAtMs: number;
   expiresAtMs: number;
@@ -182,6 +183,7 @@ export class InMemoryAssessmentAttemptStore {
     this.records.set(attemptId, {
       attempt: started,
       mode,
+      ownerLearnerId: (input as CreateServerAttemptInput & {ownerLearnerId?: string}).ownerLearnerId,
       learnerTokenHash: hashToken(learnerAccessToken),
       createdAtMs,
       expiresAtMs,
@@ -258,6 +260,31 @@ export class InMemoryAssessmentAttemptStore {
   ): LearnerAttemptResultsView {
     const record = this.requireAuthorizedRecord(attemptId, token, role);
     return this.projectRecordResults(record, role);
+  }
+
+  /**
+   * Server-only trusted resolution of a learner's own AssessmentAttempt for adaptive
+   * learning evidence ingestion. Verifies learner ownership token (`learnerAccessToken`)
+   * and returns a deep-cloned attempt + mode strictly inside server memory (never
+   * serialized directly to browsers).
+   */
+  getTrustedAttemptForLearner(
+    attemptId: string,
+    learnerToken: string | undefined,
+  ): {
+    attempt: AssessmentAttempt;
+    mode: 'administered' | 'practice';
+    ownerLearnerId?: string;
+    expiresAtMs: number;
+  } {
+    assertAssessmentServerRuntime('getTrustedAttemptForLearner');
+    const record = this.requireAuthorizedRecord(attemptId, learnerToken, 'learner');
+    return {
+      attempt: structuredClone(record.attempt),
+      mode: record.mode,
+      ownerLearnerId: record.ownerLearnerId,
+      expiresAtMs: record.expiresAtMs,
+    };
   }
 
   private requireAuthorizedRecord(

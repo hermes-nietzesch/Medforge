@@ -83,6 +83,7 @@ describe('@medforge/web security and boundary checks', () => {
     expect(appPkg.dependencies?.['@medforge/providers-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@medforge/knowledge-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@medforge/assessment-server']).toBeUndefined();
+    expect(appPkg.dependencies?.['@medforge/adaptive-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@anthropic-ai/sdk']).toBeUndefined();
     expect(appPkg.dependencies?.['@google/genai']).toBeUndefined();
     expect(appPkg.dependencies?.['openai']).toBeUndefined();
