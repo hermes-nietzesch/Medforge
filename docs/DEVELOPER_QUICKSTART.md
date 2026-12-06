@@ -16,7 +16,7 @@ npm ci
 npm run build:packages
 ```
 
-> **Note:** On `feat/medical-knowledge-engine`, all 8 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/knowledge-server`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
+> **Note:** On `feat/medical-assessment-engine`, all 10 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
 
 ## 2. Run the API & Frontend Prototype (Offline Mock & Deterministic Defaults)
 
@@ -32,7 +32,7 @@ In a second terminal, start the frontend on `http://localhost:3000`:
 npm run dev:web
 ```
 
-Vite proxies `/api/*` requests to `http://127.0.0.1:3001`. In AI Mentor, default execution uses `MockAIProvider` (live browser AI execution is disabled). In AI Lab, document ingestion (`Plain Text`, `Markdown`, and text-based `PDF`) and BM25 retrieval run deterministically without AI keys.
+Vite proxies `/api/*` requests to `http://127.0.0.1:3001`. In AI Mentor, default execution uses `MockAIProvider` (live browser AI execution is disabled). In AI Lab, document ingestion, BM25 retrieval, mock draft assessment generation, and server-administered practice attempts run deterministically without AI keys.
 
 ## 3. Run Standalone Developer Examples
 

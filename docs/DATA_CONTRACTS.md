@@ -56,3 +56,16 @@ Sprint 1 explicitly separates schema validity from AI origin, grounding, and cli
 | `IngestionResult` | Normalized ingestion status envelope | `status` (`ok` \| `ocr_required` \| `rejected`), `privacyFlags` |
 | `KnowledgeValidationResult` | Combined integrity + schema + verbatim excerpt check report | `allClaimsEvidenceVerified`, `evidenceCoverage`, `evidenceVerified === (valid && allClaimsEvidenceVerified)`, `medicallyValidated: false`, `clinicallyValidated: false` |
 | `AIKnowledgeEnrichmentProposal` & `KnowledgeEnrichmentOutput` | Task-specific `knowledge-extraction` payload & validated output | Validated strictly for live enrichment with zero simulated fallback |
+
+## Sprint 3 Assessment Engine Contracts (`packages/schemas/src/assessment.ts`)
+
+| Contract | Purpose | Key Invariants |
+| --- | --- | --- |
+| `AssessmentObjective`, `RubricCriterion`, `MarkingRubric` | Structured learning objectives & rubric definitions | Uniquely keyed criteria whose `maxPoints` sum equals `totalMaxPoints` (`ASSESSMENT_SCHEMA_VERSION = '1.0.0'`) |
+| `MCQItem`, `SEQItem`, `OSCEStation`, `AssessmentItem` | Multi-modal educational assessment items | Valid `correctOptionId`, `markingRubric.totalMaxPoints === maxMarks`, `medicallyReviewed: false`, `clinicallyValidated: false`, `intendedDifficulty` (not IRT-calibrated) |
+| `LearnerVisibleMCQItem`, `LearnerVisibleSEQItem`, `LearnerVisibleOSCEStation` | Answer-key isolated learner views | `.strict()` Zod objects forbidding `correctOptionId`, `correctExplanation`, `distractorExplanations`, `expectedAnswerOutline`, `markingRubric`, and `examinerInstructions` |
+| `AssessmentBlueprint`, `QuestionBank` | Blueprint quotas & question bank serialization | Explicit quota dimensions, `roundingPolicy`, and strict item validation |
+| `AssessmentResponse`, `ManualEvaluationInput`, `AssessmentAttempt` | Learner submissions, examiner evaluations, and attempt state machine | Discriminated item types, `itemSnapshots`, status lifecycle (`created` \| `in-progress` \| `submitted` \| `evaluated` \| `cancelled`) |
+| `AssessmentScore`, `AssessmentFeedback`, `AssessmentValidationResult` | Auto/manual grading totals, factual vs heuristic feedback, and item verification | `finalScorePercent` stays `null` while `pendingManualGradingCount > 0`; separates structural errors from heuristic warnings |
+| `AssessmentPerformanceSummary`, `CohortItemAnalysisResult` | Synthetic/prototype progress buckets & item facility/discrimination | Explicit `scope: 'synthetic-or-prototype-educational-summary-not-clinical-validation'`; rejects item analysis below `minimumSampleSize` |
+| `AssessmentGenerationRequest`, `AssessmentGenerationResult`, `AIMcqGenerationProposal`, `AISeqGenerationProposal`, `AIOsceGenerationProposal` | Offline & task-specific AI assessment drafting contracts | Supports `insufficient_source_material`; strict live proposal validation with zero fallback to mock |

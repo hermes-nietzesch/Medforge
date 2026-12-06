@@ -38,6 +38,9 @@ export const AIProviderTaskSchema = z.enum([
   'mcq-generation',
   'mentor-guidance',
   'knowledge-extraction',
+  'assessment-mcq-generation',
+  'assessment-seq-generation',
+  'assessment-osce-generation',
 ]);
 
 export const TopicIdSchema = z

@@ -1,7 +1,7 @@
 {
   "name": "medforge",
   "private": true,
-  "version": "0.4.0-dev",
+  "version": "0.5.0-dev",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -15,15 +15,15 @@
     "dev": "npm run dev -w @medforge/web",
     "dev:web": "npm run dev -w @medforge/web",
     "dev:api": "npm run dev -w @medforge/api",
-    "build:packages": "npm run build -w @medforge/schemas && npm run build -w @medforge/core && npm run build -w @medforge/providers && npm run build -w @medforge/providers-server && npm run build -w @medforge/knowledge && npm run build -w @medforge/knowledge-server",
+    "build:packages": "npm run build -w @medforge/schemas && npm run build -w @medforge/core && npm run build -w @medforge/knowledge && npm run build -w @medforge/assessment && npm run build -w @medforge/providers && npm run build -w @medforge/providers-server && npm run build -w @medforge/knowledge-server && npm run build -w @medforge/assessment-server",
     "build": "npm run build:packages && npm run build -w @medforge/api && npm run build -w @medforge/web",
     "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
     "lint": "npm run typecheck",
-    "test:unit": "npm run build:packages && npm run test -w @medforge/schemas && npm run test -w @medforge/core && npm run test -w @medforge/providers && npm run test -w @medforge/providers-server && npm run test -w @medforge/knowledge && npm run test -w @medforge/knowledge-server && npm run test -w @medforge/web",
+    "test:unit": "npm run build:packages && npm run test -w @medforge/schemas && npm run test -w @medforge/core && npm run test -w @medforge/knowledge && npm run test -w @medforge/assessment && npm run test -w @medforge/providers && npm run test -w @medforge/providers-server && npm run test -w @medforge/knowledge-server && npm run test -w @medforge/assessment-server && npm run test -w @medforge/web",
     "test:integration": "npm run build:packages && npm run test -w @medforge/api",
     "test": "npm run build:packages && npm run test --workspaces --if-present",
-    "examples": "npm run build:packages && tsx examples/study-time-calculator.ts && tsx examples/assessment-scorer.ts && tsx examples/provider-mock-execution.ts && tsx examples/provider-registry-selection.ts && tsx examples/provider-errors-and-cancellation.ts && tsx examples/knowledge-markdown-ingestion.ts && tsx examples/knowledge-pdf-ingestion.ts && tsx examples/knowledge-normalize-and-chunk.ts && tsx examples/knowledge-bm25-retrieval.ts && tsx examples/knowledge-object-validation.ts && tsx examples/knowledge-fabricated-evidence-check.ts && tsx examples/knowledge-mock-enrichment.ts",
-    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','apps/web/dist','apps/api/dist','packages/schemas/dist','packages/core/dist','packages/providers/dist','packages/providers-server/dist','packages/knowledge/dist','packages/knowledge-server/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+    "examples": "npm run build:packages && tsx examples/study-time-calculator.ts && tsx examples/assessment-scorer.ts && tsx examples/provider-mock-execution.ts && tsx examples/provider-registry-selection.ts && tsx examples/provider-errors-and-cancellation.ts && tsx examples/knowledge-markdown-ingestion.ts && tsx examples/knowledge-pdf-ingestion.ts && tsx examples/knowledge-normalize-and-chunk.ts && tsx examples/knowledge-bm25-retrieval.ts && tsx examples/knowledge-object-validation.ts && tsx examples/knowledge-fabricated-evidence-check.ts && tsx examples/knowledge-mock-enrichment.ts && tsx examples/assessment-mcq-build-validate.ts && tsx examples/assessment-seq-rubric-score.ts && tsx examples/assessment-osce-checklist-score.ts && tsx examples/assessment-blueprint-assembly.ts && tsx examples/assessment-offline-generation.ts && tsx examples/assessment-fabricated-evidence-rejection.ts && tsx examples/assessment-attempt-lifecycle.ts && tsx examples/assessment-performance-summary.ts && tsx examples/assessment-quality-benchmark.ts && tsx examples/assessment-mock-ai-proposal.ts",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','apps/web/dist','apps/api/dist','packages/schemas/dist','packages/core/dist','packages/providers/dist','packages/providers-server/dist','packages/knowledge/dist','packages/knowledge-server/dist','packages/assessment/dist','packages/assessment-server/dist']) fs.rmSync(p,{recursive:true,force:true});\""
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

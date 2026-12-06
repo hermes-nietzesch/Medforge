@@ -84,3 +84,27 @@ Dedicated knowledge enrichment endpoint routing through `enrichKnowledgeWithOrch
 - **Mock Mode (`providerId: 'mock'`, used exclusively by `@medforge/web` AI Lab):** Generates simulated proposals locally and verifies every excerpt span without network calls or credentials.
 - **Live Mode (`providerId: 'anthropic' | 'gemini' | 'openai'`):** Requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, `liveConcurrencyLimiter`, and strict `AIKnowledgeEnrichmentProposal` output from the provider (`502 INVALID_KNOWLEDGE_PROPOSAL` on malformed live responses with zero fallback to simulated content).
 - **Integrity & Privacy:** Rejects inconsistent documents/chunks with `400 SOURCE_INTEGRITY_ERROR` and blocks potential PHI heuristics (`400 POTENTIAL_PHI_DETECTED`) prior to AI orchestration.
+
+## 9. `POST /api/v1/assessment/validate`
+
+Validates an `AssessmentItem` payload deterministically via `validateAssessmentItem` (`200 OK`), checking schema invariants, duplicate distractors, rubric mark sums, surface heuristics, and (when `documents`/`chunks` are provided) exact UTF-16 source excerpt offsets. Preserves `medicallyValidated: false` and `clinicallyValidated: false`.
+
+## 10. `POST /api/v1/assessment/blueprint`
+
+Takes `{ blueprint, items, seed? }`, enforces `ASSESSMENT_MAX_ITEMS_PER_REQUEST`, and executes `assembleAssessmentFromBlueprint` (`200 OK`). Returns `{ satisfied, blueprintId, selectedItems, totalMarks, estimatedMinutes, unmetConstraints, resolutionNotes }` without silently substituting unrelated items on constraint failure.
+
+## 11. `POST /api/v1/assessment/generate`
+
+Routes `{ document, chunks, knowledgeObjects?, request, maxTokens? }` through `generateAssessmentWithOrchestrator`:
+
+- **Task Allowlist & Live Gating:** Checks `AI_ALLOWED_TASKS` for `assessment-{mcq,seq,osce}-generation`; non-`mock` `providerId` requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, and `liveConcurrencyLimiter`.
+- **Integrity, PHI & Strict Schemas:** Rejects tampered sources (`400 SOURCE_INTEGRITY_ERROR`), potential PHI (`400 POTENTIAL_PHI_DETECTED`), and malformed live model responses (`502 INVALID_ASSESSMENT_PROPOSAL` with zero mock fallback).
+
+## 12. Server-Administered Attempts (`/api/v1/assessment/attempts*`)
+
+Maintains full `AssessmentItem` keys inside `InMemoryAssessmentAttemptStore` under `ASSESSMENT_MAX_ACTIVE_ATTEMPTS` (`429 ATTEMPT_CAPACITY_EXCEEDED`) and `ASSESSMENT_ATTEMPT_TTL_MS`:
+
+- **`POST /api/v1/assessment/attempts` (`201 Created`):** Creates an in-progress attempt and returns `{ attemptId, snapshot, learnerAccessToken, examinerAccessToken, expiresAt }`. The `snapshot` passes through `toLearnerVisibleItem` and contains zero answer keys or examiner scripts.
+- **`POST /api/v1/assessment/attempts/:id/submit` (`200 OK`):** Authenticated with `X-Attempt-Token` (or Bearer fallback). Records `AssessmentResponse[]`, auto-grades MCQs, leaves SEQ/OSCE items `pending-manual-grading`, and releases explanations only when `releaseExplanationsOnSubmit: true`.
+- **`POST /api/v1/assessment/attempts/:id/evaluate` (`200 OK`):** Authenticated strictly with `X-Examiner-Token` matching the attempt examiner token or server `ASSESSMENT_EXAMINER_TOKEN`. Rejects learner tokens with `403 EXAMINER_AUTHORIZATION_REQUIRED`.
+- **`GET /api/v1/assessment/attempts/:id/results` (`200 OK`):** Requires `X-Attempt-Token` (learner) or `X-Examiner-Token` (examiner). Rejects pre-submission learner reads with `400 ATTEMPT_NOT_SUBMITTED`.

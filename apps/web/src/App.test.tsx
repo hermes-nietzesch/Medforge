@@ -631,4 +631,344 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('runs Lab Assessment Studio workflow with server-side answer-key isolation and pending manual grading display', async () => {
+    const mockDoc = {
+      id: 'doc-assess-lab',
+      contentHash: 'c'.repeat(64),
+      extractedTextHash: 'd'.repeat(64),
+      metadata: {
+        title: 'Acute Cholecystitis Study Outline',
+        sourceType: 'markdown' as const,
+        mimeType: 'text/markdown',
+        fileName: 'acute-cholecystitis-note.md',
+        byteLength: 57,
+        pageCount: 1,
+        specialty: 'Surgery',
+        ingestedAt: '2026-12-06T06:00:00.000Z',
+        extractionMethod: 'markdown' as const,
+      },
+      rawText: 'Murphy sign presents with right upper quadrant tenderness.',
+      normalizedText: 'Murphy sign presents with right upper quadrant tenderness.',
+      pages: [
+        {
+          pageNumber: 1,
+          rawText: 'Murphy sign presents with right upper quadrant tenderness.',
+          normalizedText: 'Murphy sign presents with right upper quadrant tenderness.',
+          startOffset: 0,
+          endOffset: 57,
+          coordinateSystem: 'utf16-document-normalized' as const,
+        },
+      ],
+      extractionWarnings: [],
+      educationalMetadata: {
+        educationalUseOnly: true as const,
+        clinicallyValidated: false as const,
+        contentOrigin: 'synthetic' as const,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      },
+    };
+    const mockChunk = {
+      id: 'chunk-assess-1',
+      documentId: 'doc-assess-lab',
+      documentHash: 'c'.repeat(64),
+      chunkHash: 'e'.repeat(64),
+      chunkIndex: 0,
+      text: 'Murphy sign presents with right upper quadrant tenderness.',
+      span: {coordinateSystem: 'utf16-document-normalized' as const, startOffset: 0, endOffset: 57},
+      pageStart: 1,
+      pageEnd: 1,
+      sectionHeading: 'Clinical Presentation',
+      tokenCount: 8,
+      specialty: 'Surgery',
+    };
+
+    const generatedMcq = {
+      id: 'mcq-lab-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Surgery',
+      topicId: 'topic-cholecystitis',
+      conceptIds: [],
+      learningObjective: 'Recognize Murphy sign.',
+      objectiveIds: [],
+      intendedDifficulty: 'intermediate',
+      cognitiveLevel: 'understand',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      evidenceReferences: [
+        {
+          documentId: 'doc-assess-lab',
+          documentHash: 'c'.repeat(64),
+          chunkId: 'chunk-assess-1',
+          excerpt: 'Murphy sign presents with right upper quadrant tenderness.',
+          span: {coordinateSystem: 'utf16-document-normalized', startOffset: 0, endOffset: 57},
+          pageStart: 1,
+          pageEnd: 1,
+        },
+      ],
+      sourceReferences: [],
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'verified-excerpt',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      stem: 'Which sign involves inspiratory arrest on palpation?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+        {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+        {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+      ],
+      correctOptionId: 'opt-a',
+      correctExplanation: 'HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT',
+      distractorExplanations: {},
+    };
+
+    const learnerSessionToken = 'learner-session-runtime-token';
+    const capturedSignals: AbortSignal[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (init?.signal) capturedSignals.push(init.signal);
+      const urlStr = String(url);
+
+      if (urlStr.includes('/api/v1/knowledge/ingest')) {
+        return new Response(
+          JSON.stringify({
+            ingestion: {
+              status: 'ok',
+              code: 'INGESTED_OK',
+              message: 'Ingested cleanly.',
+              document: mockDoc,
+              chunks: [mockChunk],
+              deduplicated: false,
+              warnings: [],
+              privacyFlags: [],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+
+      if (urlStr.includes('/api/v1/assessment/generate')) {
+        const parsedReq = JSON.parse(String(init?.body ?? '{}')) as {request: {providerId?: string}};
+        expect(parsedReq.request.providerId).toBe('mock');
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            code: 'GENERATED_OFFLINE_OK',
+            message: 'Generated 1 simulated draft MCQ item.',
+            executionMode: 'mock',
+            simulated: true,
+            items: [generatedMcq],
+            validations: [],
+            warnings: [],
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+
+      if (urlStr.endsWith('/api/v1/assessment/attempts')) {
+        return new Response(
+          JSON.stringify({
+            attemptId: 'attempt-lab-1',
+            learnerAccessToken: learnerSessionToken,
+            expiresAt: '2026-12-06T08:00:00.000Z',
+            snapshot: {
+              id: 'attempt-lab-1',
+              title: 'Surgery MCQ Practice Session',
+              status: 'in-progress',
+              items: [
+                {
+                  id: 'mcq-lab-1',
+                  schemaVersion: '1.0.0',
+                  itemType: 'mcq',
+                  specialty: 'Surgery',
+                  topicId: 'topic-cholecystitis',
+                  conceptIds: [],
+                  learningObjective: 'Recognize Murphy sign.',
+                  objectiveIds: [],
+                  intendedDifficulty: 'intermediate',
+                  cognitiveLevel: 'understand',
+                  maxMarks: 1,
+                  estimatedMinutes: 1.5,
+                  contentOrigin: 'synthetic',
+                  reviewStatus: 'review-required',
+                  medicallyReviewed: false,
+                  clinicallyValidated: false,
+                  disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+                  stem: 'Which sign involves inspiratory arrest on palpation?',
+                  options: [
+                    {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+                    {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+                    {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+                  ],
+                },
+                {
+                  id: 'seq-lab-1',
+                  schemaVersion: '1.0.0',
+                  itemType: 'seq',
+                  specialty: 'Surgery',
+                  topicId: 'topic-cholecystitis',
+                  conceptIds: [],
+                  learningObjective: 'Describe ultrasound signs.',
+                  objectiveIds: [],
+                  intendedDifficulty: 'intermediate',
+                  cognitiveLevel: 'understand',
+                  maxMarks: 2,
+                  estimatedMinutes: 4,
+                  contentOrigin: 'synthetic',
+                  reviewStatus: 'review-required',
+                  medicallyReviewed: false,
+                  clinicallyValidated: false,
+                  disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+                  prompt: 'List one gallbladder ultrasound finding.',
+                  subquestions: [],
+                },
+              ],
+              responses: [],
+              createdAt: '2026-12-06T07:00:00.000Z',
+              startedAt: '2026-12-06T07:00:00.000Z',
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          }),
+          {status: 201, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+
+      expect(urlStr).toContain('/api/v1/assessment/attempts/attempt-lab-1/submit');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['X-Attempt-Token']).toBe(learnerSessionToken);
+      return new Response(
+        JSON.stringify({
+          attemptId: 'attempt-lab-1',
+          status: 'submitted',
+          explanationsReleased: true,
+          score: {
+            gradingStatus: 'partially-graded',
+            totalItems: 2,
+            answeredCount: 2,
+            unansweredCount: 0,
+            autoGradedCorrectCount: 1,
+            autoGradedIncorrectCount: 0,
+            pendingManualGradingCount: 1,
+            marksAwarded: 1,
+            gradedMarksAvailable: 1,
+            totalMarksAvailable: 3,
+            gradedItemsPercent: 100,
+            finalScorePercent: null,
+            roundingPrecision: 2,
+            negativeMarkingApplied: false,
+            itemScores: [],
+          },
+          feedback: {
+            attemptId: 'attempt-lab-1',
+            factualResults: {
+              gradingStatus: 'partially-graded',
+              marksAwarded: 1,
+              totalMarksAvailable: 3,
+              finalScorePercent: null,
+              itemFeedback: [
+                {
+                  itemId: 'mcq-lab-1',
+                  itemType: 'mcq',
+                  specialty: 'Surgery',
+                  topicId: 'topic-cholecystitis',
+                  gradingStatus: 'auto-graded',
+                  marksAwarded: 1,
+                  marksAvailable: 1,
+                  explanationReleased: true,
+                  correctAnswerId: 'opt-a',
+                  correctExplanation: 'HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT',
+                  evidenceExcerpts: [
+                    {
+                      documentId: 'doc-assess-lab',
+                      documentHash: 'c'.repeat(64),
+                      chunkId: 'chunk-assess-1',
+                      excerpt: 'Murphy sign presents with right upper quadrant tenderness.',
+                      span: {
+                        coordinateSystem: 'utf16-document-normalized',
+                        startOffset: 0,
+                        endOffset: 57,
+                      },
+                    },
+                  ],
+                  criterionFeedback: [],
+                  criticalActionOmissions: [],
+                },
+                {
+                  itemId: 'seq-lab-1',
+                  itemType: 'seq',
+                  specialty: 'Surgery',
+                  topicId: 'topic-cholecystitis',
+                  gradingStatus: 'pending-manual-grading',
+                  marksAwarded: null,
+                  marksAvailable: 2,
+                  explanationReleased: true,
+                  evidenceExcerpts: [],
+                  criterionFeedback: [],
+                  criticalActionOmissions: [],
+                },
+              ],
+              missedObjectiveIds: [],
+              specialtySummaries: [],
+            },
+            heuristicStudyRecommendations: [],
+            warnings: [],
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+            disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+          },
+          releasedExplanations: [
+            {
+              itemId: 'mcq-lab-1',
+              itemType: 'mcq',
+              correctOptionId: 'opt-a',
+              correctExplanation: 'HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT',
+            },
+          ],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}},
+      );
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const nav = screen.getByRole('navigation', {name: /primary navigation/i});
+      await user.click(within(nav).getByRole('button', {name: /^lab$/i}));
+
+      await user.click(screen.getByRole('tab', {name: /Assessment Studio/i}));
+      expect(await screen.findByTestId('assessment-studio-panel')).toBeInTheDocument();
+
+      // Load sample source document from studio, generate mock items, start isolated attempt
+      await user.click(screen.getByRole('button', {name: /Load Sample Source Document/i}));
+      expect(await screen.findByText(/Acute Cholecystitis Study Outline/i)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', {name: /Generate Mock Draft Items/i}));
+      await user.click(
+        await screen.findByRole('button', {name: /Start Server-Administered Attempt/i}),
+      );
+
+      const runner = await screen.findByTestId('assessment-attempt-runner');
+      expect(runner).toHaveTextContent('Answer Keys Isolated Server-Side');
+      // Answer key explanation MUST NOT exist in DOM before submission
+      expect(screen.queryByText(/HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT/i)).not.toBeInTheDocument();
+
+      await user.click(screen.getByLabelText(/A\.\s*Murphy sign/i));
+      await user.type(screen.getByLabelText(/SEQ response for seq-lab-1/i), 'Wall thickening');
+      await user.click(screen.getByRole('button', {name: /Submit Attempt for Server Scoring/i}));
+
+      const resultsPanel = await screen.findByTestId('assessment-results-panel');
+      expect(resultsPanel).toHaveTextContent('Score: 1/1 graded marks');
+      expect(resultsPanel).toHaveTextContent('Pending Manual Grading (1 item(s))');
+      expect(resultsPanel).toHaveTextContent('HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT');
+      expect(resultsPanel).toHaveTextContent('Clinically Validated: No');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

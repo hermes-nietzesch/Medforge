@@ -1,0 +1,335 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  AssessmentAttempt,
+  AssessmentAttemptSchema,
+  AssessmentItem,
+  AssessmentResponse,
+  AssessmentResponseSchema,
+  DEFAULT_EDUCATIONAL_DISCLAIMER,
+  LearnerVisibleAssessmentItem,
+  LearnerVisibleAssessmentItemSchema,
+  ManualEvaluationInput,
+  ManualEvaluationInputSchema,
+  NegativeMarkingPolicy,
+} from '@medforge/schemas';
+import {scoreAssessmentAttempt} from './scoring.js';
+
+export interface CreateAttemptInput {
+  id: string;
+  title: string;
+  items: readonly AssessmentItem[];
+  negativeMarking?: NegativeMarkingPolicy;
+  releaseExplanationsOnSubmit?: boolean;
+  now?: () => Date;
+}
+
+export interface LearnerAttemptSnapshot {
+  id: string;
+  title: string;
+  status: AssessmentAttempt['status'];
+  items: LearnerVisibleAssessmentItem[];
+  responses: AssessmentResponse[];
+  createdAt: string;
+  startedAt?: string;
+  submittedAt?: string;
+  evaluatedAt?: string;
+  cancelledAt?: string;
+  elapsedSeconds?: number;
+  medicallyReviewed: false;
+  clinicallyValidated: false;
+  disclaimer: string;
+}
+
+/**
+ * Strips all answer keys, hidden marking criteria, examiner instructions,
+ * model answers, and unreleased explanations from any AssessmentItem.
+ * Server-administered learner attempts must pass every item through this projection.
+ */
+export function toLearnerVisibleItem(item: AssessmentItem): LearnerVisibleAssessmentItem {
+  if (item.itemType === 'mcq') {
+    return LearnerVisibleAssessmentItemSchema.parse({
+      id: item.id,
+      schemaVersion: item.schemaVersion,
+      itemType: 'mcq',
+      specialty: item.specialty,
+      topicId: item.topicId,
+      conceptIds: item.conceptIds,
+      learningObjective: item.learningObjective,
+      objectiveIds: item.objectiveIds,
+      intendedDifficulty: item.intendedDifficulty,
+      cognitiveLevel: item.cognitiveLevel,
+      maxMarks: item.maxMarks,
+      estimatedMinutes: item.estimatedMinutes,
+      contentOrigin: item.contentOrigin,
+      reviewStatus: item.reviewStatus,
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      disclaimer: item.disclaimer,
+      stem: item.stem,
+      ...(item.syntheticVignette ? {syntheticVignette: item.syntheticVignette} : {}),
+      options: item.options,
+    });
+  }
+
+  if (item.itemType === 'seq') {
+    return LearnerVisibleAssessmentItemSchema.parse({
+      id: item.id,
+      schemaVersion: item.schemaVersion,
+      itemType: 'seq',
+      specialty: item.specialty,
+      topicId: item.topicId,
+      conceptIds: item.conceptIds,
+      learningObjective: item.learningObjective,
+      objectiveIds: item.objectiveIds,
+      intendedDifficulty: item.intendedDifficulty,
+      cognitiveLevel: item.cognitiveLevel,
+      maxMarks: item.maxMarks,
+      estimatedMinutes: item.estimatedMinutes,
+      contentOrigin: item.contentOrigin,
+      reviewStatus: item.reviewStatus,
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      disclaimer: item.disclaimer,
+      prompt: item.prompt,
+      subquestions: item.subquestions.map((sub) => ({
+        id: sub.id,
+        label: sub.label,
+        prompt: sub.prompt,
+        maxMarks: sub.maxMarks,
+      })),
+    });
+  }
+
+  return LearnerVisibleAssessmentItemSchema.parse({
+    id: item.id,
+    schemaVersion: item.schemaVersion,
+    itemType: 'osce',
+    stationType: item.stationType,
+    specialty: item.specialty,
+    topicId: item.topicId,
+    conceptIds: item.conceptIds,
+    learningObjective: item.learningObjective,
+    objectiveIds: item.objectiveIds,
+    intendedDifficulty: item.intendedDifficulty,
+    cognitiveLevel: item.cognitiveLevel,
+    maxMarks: item.maxMarks,
+    estimatedMinutes: item.estimatedMinutes,
+    contentOrigin: item.contentOrigin,
+    reviewStatus: item.reviewStatus,
+    medicallyReviewed: false,
+    clinicallyValidated: false,
+    disclaimer: item.disclaimer,
+    title: item.title,
+    candidateInstructions: item.candidateInstructions,
+    syntheticScenario: item.syntheticScenario,
+    durationMinutes: item.durationMinutes,
+    checklistPreview: item.checklist.map((c) => ({
+      id: c.id,
+      description: c.description,
+    })),
+  });
+}
+
+export function toLearnerAttemptSnapshot(attempt: AssessmentAttempt): LearnerAttemptSnapshot {
+  return {
+    id: attempt.id,
+    title: attempt.title,
+    status: attempt.status,
+    items: attempt.itemSnapshots.map((item) => toLearnerVisibleItem(item)),
+    responses: attempt.responses,
+    createdAt: attempt.createdAt,
+    startedAt: attempt.startedAt,
+    submittedAt: attempt.submittedAt,
+    evaluatedAt: attempt.evaluatedAt,
+    cancelledAt: attempt.cancelledAt,
+    elapsedSeconds: attempt.elapsedSeconds,
+    medicallyReviewed: false,
+    clinicallyValidated: false,
+    disclaimer: attempt.disclaimer,
+  };
+}
+
+export function createAssessmentAttempt(input: CreateAttemptInput): AssessmentAttempt {
+  const now = input.now ?? (() => new Date());
+  const seenIds = new Set<string>();
+  for (const item of input.items) {
+    if (seenIds.has(item.id)) {
+      throw new Error(`Duplicate assessment item identifier "${item.id}" in attempt.`);
+    }
+    seenIds.add(item.id);
+  }
+
+  // Deep-clone snapshots so later mutations to an upstream question bank never affect attempt scoring
+  const snapshots = input.items.map((item) => structuredClone(item));
+
+  return AssessmentAttemptSchema.parse({
+    id: input.id,
+    title: input.title,
+    status: 'created',
+    itemSnapshots: snapshots,
+    responses: [],
+    manualEvaluations: [],
+    negativeMarking: input.negativeMarking,
+    releaseExplanationsOnSubmit: input.releaseExplanationsOnSubmit ?? true,
+    createdAt: now().toISOString(),
+    medicallyReviewed: false,
+    clinicallyValidated: false,
+    disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+  });
+}
+
+export function startAssessmentAttempt(
+  attempt: AssessmentAttempt,
+  now: () => Date = () => new Date(),
+): AssessmentAttempt {
+  if (attempt.status !== 'created') {
+    throw new Error(`Cannot start attempt in status "${attempt.status}".`);
+  }
+  return AssessmentAttemptSchema.parse({
+    ...attempt,
+    status: 'in-progress',
+    startedAt: now().toISOString(),
+  });
+}
+
+export function recordAssessmentResponse(
+  attempt: AssessmentAttempt,
+  rawResponse: AssessmentResponse,
+): AssessmentAttempt {
+  if (attempt.status !== 'created' && attempt.status !== 'in-progress') {
+    throw new Error(`Cannot record response while attempt is "${attempt.status}".`);
+  }
+
+  const response = AssessmentResponseSchema.parse(rawResponse);
+  const item = attempt.itemSnapshots.find((i) => i.id === response.itemId);
+  if (!item) {
+    throw new Error(`Response "${response.id}" references unknown itemId "${response.itemId}".`);
+  }
+  if (item.itemType !== response.itemType) {
+    throw new Error(
+      `Response "${response.id}" itemType "${response.itemType}" does not match item "${item.id}" type "${item.itemType}".`,
+    );
+  }
+  if (item.itemType === 'mcq' && response.itemType === 'mcq') {
+    const validOpt = item.options.some((opt) => opt.id === response.selectedOptionId);
+    if (!validOpt) {
+      throw new Error(
+        `Response "${response.id}" selected invalid optionId "${response.selectedOptionId}" for item "${item.id}".`,
+      );
+    }
+  }
+
+  // Latest-response-wins per itemId (replaces prior draft response for the same item cleanly)
+  const filtered = attempt.responses.filter((r) => r.itemId !== response.itemId);
+  filtered.push(response);
+
+  return AssessmentAttemptSchema.parse({
+    ...attempt,
+    status: 'in-progress',
+    startedAt: attempt.startedAt ?? new Date(attempt.createdAt).toISOString(),
+    responses: filtered,
+  });
+}
+
+export function submitAssessmentAttempt(
+  attempt: AssessmentAttempt,
+  responses?: readonly AssessmentResponse[],
+  now: () => Date = () => new Date(),
+): AssessmentAttempt {
+  if (attempt.status === 'submitted' || attempt.status === 'evaluated') {
+    throw new Error(`Attempt "${attempt.id}" has already been submitted.`);
+  }
+  if (attempt.status === 'cancelled') {
+    throw new Error(`Cancelled attempt "${attempt.id}" cannot be submitted.`);
+  }
+
+  let updated = attempt;
+  if (responses) {
+    for (const r of responses) {
+      updated = recordAssessmentResponse(updated, r);
+    }
+  }
+
+  const submittedDate = now();
+  const refStart = updated.startedAt ? Date.parse(updated.startedAt) : Date.parse(updated.createdAt);
+  const elapsedSeconds = Math.max(0, Math.round((submittedDate.getTime() - refStart) / 1000));
+
+  const score = scoreAssessmentAttempt({
+    items: updated.itemSnapshots,
+    responses: updated.responses,
+    manualEvaluations: updated.manualEvaluations,
+    negativeMarking: updated.negativeMarking,
+  });
+
+  const nextStatus =
+    score.pendingManualGradingCount === 0 ? ('evaluated' as const) : ('submitted' as const);
+
+  return AssessmentAttemptSchema.parse({
+    ...updated,
+    status: nextStatus,
+    startedAt: updated.startedAt ?? updated.createdAt,
+    submittedAt: submittedDate.toISOString(),
+    evaluatedAt: nextStatus === 'evaluated' ? submittedDate.toISOString() : undefined,
+    elapsedSeconds,
+    score,
+  });
+}
+
+export function evaluateAssessmentAttempt(
+  attempt: AssessmentAttempt,
+  rawEvaluations: readonly ManualEvaluationInput[],
+  now: () => Date = () => new Date(),
+): AssessmentAttempt {
+  if (attempt.status !== 'submitted' && attempt.status !== 'evaluated') {
+    throw new Error(
+      `Manual evaluations can only be recorded after submission (current status: "${attempt.status}").`,
+    );
+  }
+
+  const validated = rawEvaluations.map((e) => ManualEvaluationInputSchema.parse(e));
+  const mergedMap = new Map<string, ManualEvaluationInput>();
+  for (const existing of attempt.manualEvaluations) {
+    mergedMap.set(existing.itemId, existing);
+  }
+  for (const nextEval of validated) {
+    mergedMap.set(nextEval.itemId, nextEval);
+  }
+
+  const mergedEvaluations = Array.from(mergedMap.values());
+  const score = scoreAssessmentAttempt({
+    items: attempt.itemSnapshots,
+    responses: attempt.responses,
+    manualEvaluations: mergedEvaluations,
+    negativeMarking: attempt.negativeMarking,
+  });
+
+  const allGraded = score.pendingManualGradingCount === 0;
+  return AssessmentAttemptSchema.parse({
+    ...attempt,
+    manualEvaluations: mergedEvaluations,
+    status: allGraded ? 'evaluated' : 'submitted',
+    evaluatedAt: allGraded ? now().toISOString() : attempt.evaluatedAt,
+    score,
+  });
+}
+
+export function cancelAssessmentAttempt(
+  attempt: AssessmentAttempt,
+  now: () => Date = () => new Date(),
+): AssessmentAttempt {
+  if (attempt.status === 'submitted' || attempt.status === 'evaluated') {
+    throw new Error(`Cannot cancel attempt in terminal status "${attempt.status}".`);
+  }
+  if (attempt.status === 'cancelled') {
+    return attempt;
+  }
+  return AssessmentAttemptSchema.parse({
+    ...attempt,
+    status: 'cancelled',
+    cancelledAt: now().toISOString(),
+  });
+}

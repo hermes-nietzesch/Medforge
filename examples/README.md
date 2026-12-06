@@ -19,7 +19,7 @@ npm run build:packages
 npm run examples
 ```
 
-This executes all twelve offline examples (Zero API keys required):
+This executes all twenty-two offline examples (Zero API keys required):
 
 1. `examples/study-time-calculator.ts` — normalizes synthetic study topics and computes free study blocks via `@medforge/core`.
 2. `examples/assessment-scorer.ts` — validates synthetic MCQs and learner responses via `@medforge/schemas` and computes score breakdowns via `@medforge/core`.
@@ -33,6 +33,16 @@ This executes all twelve offline examples (Zero API keys required):
 10. `examples/knowledge-object-validation.ts` — constructs and deterministically validates a `KnowledgeObject`.
 11. `examples/knowledge-fabricated-evidence-check.ts` — detects and rejects a fabricated `documentId` / mismatched excerpt.
 12. `examples/knowledge-mock-enrichment.ts` — executes optional `MockAIProvider` enrichment through `AIOrchestrator` with citation verification.
+13. `examples/assessment-mcq-build-validate.ts` — constructs and validates a source-grounded MCQ with exact UTF-16 evidence offsets via `@medforge/assessment`.
+14. `examples/assessment-seq-rubric-score.ts` — demonstrates formative keyword hints vs manual rubric scoring for `SEQItem`.
+15. `examples/assessment-osce-checklist-score.ts` — scores an `OSCEStation` checklist, weighted global ratings, and critical action omissions.
+16. `examples/assessment-blueprint-assembly.ts` — runs deterministic seeded blueprint assembly and fails closed on unsatisfied constraints.
+17. `examples/assessment-offline-generation.ts` — generates deterministic source-grounded MCQs offline from >= 3 verified claims.
+18. `examples/assessment-fabricated-evidence-rejection.ts` — verifies rejection of mismatched or fabricated evidence citations.
+19. `examples/assessment-attempt-lifecycle.ts` — runs the complete attempt lifecycle, learner key isolation, submit, manual evaluation, and feedback generation.
+20. `examples/assessment-performance-summary.ts` — aggregates educational summary metrics across specialty and difficulty buckets (`clinicallyValidated: false`).
+21. `examples/assessment-quality-benchmark.ts` — executes `runSyntheticAssessmentQualityBenchmark()` across all 14 synthetic quality cases.
+22. `examples/assessment-mock-ai-proposal.ts` — runs mock AI assessment generation via `generateAssessmentWithOrchestrator` in `@medforge/assessment-server`.
 
 ## Run Individual Examples
 

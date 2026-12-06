@@ -17,7 +17,11 @@ interface WorkspaceRule {
 }
 
 const LIVE_AI_VENDOR_SDKS = ['@google/genai', '@anthropic-ai/sdk', 'openai'];
-const SERVER_ONLY_PARSERS = ['pdfjs-dist', '@medforge/knowledge-server'];
+const SERVER_ONLY_PARSERS = [
+  'pdfjs-dist',
+  '@medforge/knowledge-server',
+  '@medforge/assessment-server',
+];
 
 const WORKSPACE_RULES: WorkspaceRule[] = [
   {
@@ -30,6 +34,7 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@hono/node-server',
       '@medforge/core',
       '@medforge/knowledge',
+      '@medforge/assessment',
       '@medforge/providers',
       '@medforge/providers-server',
       '@medforge/web',
@@ -41,6 +46,8 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       'packages/core',
       'packages/knowledge',
       'packages/knowledge-server',
+      'packages/assessment',
+      'packages/assessment-server',
       'packages/providers',
       'packages/providers-server',
       'apps/web',
@@ -56,6 +63,7 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       'hono',
       '@hono/node-server',
       '@medforge/knowledge',
+      '@medforge/assessment',
       '@medforge/providers',
       '@medforge/providers-server',
       '@medforge/web',
@@ -66,6 +74,8 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
     forbiddenRelativeSegments: [
       'packages/knowledge',
       'packages/knowledge-server',
+      'packages/assessment',
+      'packages/assessment-server',
       'packages/providers',
       'packages/providers-server',
       'apps/web',
@@ -80,6 +90,7 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       'react-dom',
       'hono',
       '@hono/node-server',
+      '@medforge/assessment',
       '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
@@ -88,6 +99,36 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
     ],
     forbiddenRelativeSegments: [
       'packages/knowledge-server',
+      'packages/assessment',
+      'packages/assessment-server',
+      'packages/providers-server',
+      'apps/web',
+      'apps/api',
+    ],
+  },
+  {
+    dir: 'packages/assessment',
+    allowedInternalDeps: ['@medforge/schemas', '@medforge/core', '@medforge/knowledge'],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/providers',
+      '@medforge/providers-server',
+      '@medforge/web',
+      '@medforge/api',
+      'node:fs',
+      'node:http',
+      'node:https',
+      'node:child_process',
+      ...SERVER_ONLY_PARSERS,
+      ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: [
+      'packages/knowledge-server',
+      'packages/assessment-server',
+      'packages/providers',
       'packages/providers-server',
       'apps/web',
       'apps/api',
@@ -102,8 +143,38 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@medforge/providers',
       '@medforge/providers-server',
     ],
-    forbiddenSpecifiers: ['react', 'react-dom', 'hono', '@hono/node-server', '@medforge/web', '@medforge/api'],
-    forbiddenRelativeSegments: ['apps/web', 'apps/api'],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/assessment-server',
+      '@medforge/web',
+      '@medforge/api',
+    ],
+    forbiddenRelativeSegments: ['packages/assessment-server', 'apps/web', 'apps/api'],
+  },
+  {
+    dir: 'packages/assessment-server',
+    allowedInternalDeps: [
+      '@medforge/schemas',
+      '@medforge/core',
+      '@medforge/knowledge',
+      '@medforge/assessment',
+      '@medforge/providers',
+      '@medforge/providers-server',
+    ],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/knowledge-server',
+      'pdfjs-dist',
+      '@medforge/web',
+      '@medforge/api',
+    ],
+    forbiddenRelativeSegments: ['packages/knowledge-server', 'apps/web', 'apps/api'],
   },
   {
     dir: 'packages/providers',
@@ -121,6 +192,7 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
     ],
     forbiddenRelativeSegments: [
       'packages/knowledge-server',
+      'packages/assessment-server',
       'packages/providers-server',
       'apps/web',
       'apps/api',
@@ -138,7 +210,12 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@medforge/api',
       ...SERVER_ONLY_PARSERS,
     ],
-    forbiddenRelativeSegments: ['packages/knowledge-server', 'apps/web', 'apps/api'],
+    forbiddenRelativeSegments: [
+      'packages/knowledge-server',
+      'packages/assessment-server',
+      'apps/web',
+      'apps/api',
+    ],
   },
   {
     dir: 'apps/api',
@@ -147,6 +224,8 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@medforge/core',
       '@medforge/knowledge',
       '@medforge/knowledge-server',
+      '@medforge/assessment',
+      '@medforge/assessment-server',
       '@medforge/providers',
       '@medforge/providers-server',
     ],
@@ -168,6 +247,7 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
     forbiddenRelativeSegments: [
       'packages/providers-server',
       'packages/knowledge-server',
+      'packages/assessment-server',
       'apps/api',
     ],
   },
@@ -213,7 +293,7 @@ function extractModuleSpecifiers(sourceCode: string): string[] {
   return specifiers;
 }
 
-describe('Monorepo package boundary enforcement across all 6 workspaces', () => {
+describe('Monorepo package boundary enforcement across all 10 workspaces', () => {
   it.each(WORKSPACE_RULES)(
     '$dir enforces manifest and static/dynamic/re-export/relative import boundaries',
     (rule) => {
@@ -281,6 +361,16 @@ describe('Monorepo package boundary enforcement across all 6 workspaces', () => 
       'examples/knowledge-object-validation.ts',
       'examples/knowledge-fabricated-evidence-check.ts',
       'examples/knowledge-mock-enrichment.ts',
+      'examples/assessment-mcq-build-validate.ts',
+      'examples/assessment-seq-rubric-score.ts',
+      'examples/assessment-osce-checklist-score.ts',
+      'examples/assessment-blueprint-assembly.ts',
+      'examples/assessment-offline-generation.ts',
+      'examples/assessment-fabricated-evidence-rejection.ts',
+      'examples/assessment-attempt-lifecycle.ts',
+      'examples/assessment-performance-summary.ts',
+      'examples/assessment-quality-benchmark.ts',
+      'examples/assessment-mock-ai-proposal.ts',
     ];
 
     for (const relPath of exampleFiles) {

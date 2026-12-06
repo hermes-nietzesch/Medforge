@@ -1,50 +1,52 @@
 # Architecture Overview
 
-This document describes MedForge's modular eight-workspace architecture (`feat/medical-knowledge-engine`) and distinguishes implemented components from planned future sprints.
+This document describes MedForge's modular ten-workspace architecture (`feat/medical-assessment-engine`) and distinguishes implemented components from planned future sprints.
 
 ---
 
-## 1. Current Architecture (Sprint 2 — Implemented)
+## 1. Current Architecture (Sprint 3 — Implemented)
 
-MedForge AI is an **npm workspaces monorepo** separating shared Zod contracts, deterministic utilities, pure deterministic knowledge processing, server-only binary PDF parsing, credential-free provider abstractions, server-only live AI adapters, the Hono API service, and the React reference frontend.
+MedForge AI is an **npm workspaces monorepo** separating shared Zod contracts, deterministic utilities, pure deterministic knowledge & assessment engines, server-only binary PDF parsing, AI assessment generation & answer-key isolated attempt administration, credential-free provider abstractions, server-only live AI adapters, the Hono API service, and the React reference frontend.
 
 ### Workspace Dependency Graph
 
 ```text
-                      ┌─────────────────────┐
-                      │  @medforge/schemas  │
-                      └─────────┬───────────┘
-                                │
-        ┌───────────────────────┼───────────────────────┐
-        ▼                       ▼                       ▼
-┌──────────────┐       ┌──────────────────┐    ┌─────────────────────┐
-│@medforge/core│       │@medforge/providers│   │ @medforge/knowledge │
-└──────┬───────┘       └────────┬─────────┘    └──────────┬──────────┘
-       │                        │                         │
-       ├─────────────┐          ▼                         │
-       ▼             │  ┌─────────────────────────┐       │
-┌─────────────┐      │  │@medforge/providers-server│      │
-│@medforge/web│      │  └───────────┬─────────────┘       │
-└─────────────┘      │              │                     │
-                     │              ▼                     ▼
-                     │         ┌──────────────────────────────┐
-                     │         │ @medforge/knowledge-server   │
-                     │         └──────────────┬───────────────┘
-                     ▼                        ▼
-                   ┌──────────────────────────────────────────┐
-                   │              @medforge/api               │
-                   └──────────────────────────────────────────┘
+                       ┌─────────────────────┐
+                       │  @medforge/schemas  │
+                       └──────────┬──────────┘
+                                  │
+         ┌────────────────────────┼────────────────────────┐
+         ▼                        ▼                        ▼
+ ┌──────────────┐        ┌─────────────────┐     ┌────────────────────┐
+ │@medforge/core│        │@medforge/providers│    │@medforge/knowledge │
+ └──────┬───────┘        └────────┬────────┘     └─────────┬──────────┘
+        │                         │                        │
+        ├─────────┐               ▼                        ▼
+        │         │     ┌──────────────────────────┐  ┌──────────────────────┐
+        │         │     │@medforge/providers-server│  │ @medforge/assessment │
+        │         │     └─────────────┬────────────┘  └──────────┬───────────┘
+        ▼         │                   │                          │
+ ┌─────────────┐  │      ┌────────────┴────────────┐             │
+ │@medforge/web│  │      ▼                         ▼             ▼
+ └─────────────┘  │ ┌─────────────────────────┐  ┌─────────────────────────────┐
+                  │ │@medforge/knowledge-server│ │@medforge/assessment-server  │
+                  │ └────────────┬────────────┘  └──────────────┬──────────────┘
+                  │              │                              │
+                  ▼              ▼                              ▼
+                ┌────────────────────────────────────────────────────────────┐
+                │                       @medforge/api                        │
+                └────────────────────────────────────────────────────────────┘
 ```
 
-- **Credential-Free Client & Deterministic Core:** `@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/providers`, and `@medforge/web` contain zero vendor SDKs, zero PDF parser binaries, and zero API keys.
-- **Server-Only Isolation:** `@medforge/providers-server` (AI SDKs) and `@medforge/knowledge-server` (`pdfjs-dist` worker-thread extraction) run strictly server-side, enforced by workspace dependency boundaries, Vite's `forbidServerOnlyImports()`, `assertServerRuntime()` / `assertKnowledgeServerRuntime()`, negative bundler tests, and CI bundle scans.
-- **API Gateway (`@medforge/api`):** Exposes `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, `/api/v1/knowledge/ingest`, `/api/v1/knowledge/retrieve`, `/api/v1/knowledge/validate`, and `/api/v1/knowledge/enrich` with source integrity validation, bounded streaming body readers, extraction concurrency limits, and local-development vs authenticated production trust boundaries.
-- **Frontend Reference (`@medforge/web`):** `MentorScreen` (mock-only in browser) and `LabScreen` (intentional file upload, deterministic BM25 retrieval, evidence coverage & page-range display, and dedicated `/api/v1/knowledge/enrich` mock enrichment with cancel/stale guards) perform zero automatic background requests on navigation.
+- **Credential-Free Client & Deterministic Core:** `@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/providers`, and `@medforge/web` contain zero vendor SDKs, zero PDF parser binaries, zero server answer-key stores, and zero API keys.
+- **Server-Only Isolation:** `@medforge/providers-server`, `@medforge/knowledge-server`, and `@medforge/assessment-server` run strictly server-side, enforced by workspace dependency boundaries, Vite's `forbidServerOnlyImports()`, runtime guards (`assertServerRuntime`, `assertKnowledgeServerRuntime`, `assertAssessmentServerRuntime`), negative bundler tests, and CI bundle scans.
+- **API Gateway (`@medforge/api`):** Exposes `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, `/api/v1/knowledge/{ingest,retrieve,validate,enrich}`, and `/api/v1/assessment/{validate,blueprint,generate,attempts}` with source integrity checks, bounded JSON readers, rate/capacity limits, and separate learner vs examiner authorization tokens.
+- **Frontend Reference (`@medforge/web`):** `MentorScreen`, `LabScreen` (Knowledge Engine + Assessment Studio tabs) use mock/deterministic defaults and receive only sanitized `LearnerVisible*` snapshots during server-administered practice sessions.
 
 ---
 
-## 2. Planned Architecture (Sprint 3+ — Not Yet Implemented)
+## 2. Planned Architecture (Sprint 4+ — Not Yet Implemented)
 
-- Persistent storage for study plans, ingested materials, and learner assessment histories.
-- Distributed rate limiting and user session authentication enabling opt-in live AI sessions.
-- Interactive MCQ/OSCE engines and educator review workflows.
+- Persistent storage (database/object store) for study plans, ingested materials, question banks, and longitudinal learner records.
+- Distributed rate limiting and full user session authentication enabling opt-in live AI sessions.
+- Educator review/approval workflows and empirical psychometric IRT calibration beyond prototype defaults.

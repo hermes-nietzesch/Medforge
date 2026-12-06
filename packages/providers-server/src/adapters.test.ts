@@ -430,4 +430,122 @@ describe('@medforge/providers-server adapters', () => {
     expect(mentorRes.structuredPayload).toBeUndefined();
     expect(openaiMock.mock.calls[1][0].instructions).toContain('"keyPoints": string[]');
   });
+
+  it('parses and validates assessment-mcq/seq/osce-generation tasks and rejects invalid assessment proposals', async () => {
+    const validMcqJson = JSON.stringify({
+      items: [
+        {
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          learningObjective: 'Recognize Murphy sign.',
+          intendedDifficulty: 'foundational',
+          cognitiveLevel: 'understand',
+          stem: 'Which physical sign occurs with inspiratory arrest?',
+          options: [
+            {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+            {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+            {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+          ],
+          correctOptionId: 'opt-a',
+          correctExplanation: 'Grounded in text.',
+          distractorExplanations: {},
+          evidenceReferences: [],
+        },
+      ],
+      cautions: ['Synthetic draft item.'],
+    });
+
+    const validSeqJson = JSON.stringify({
+      items: [
+        {
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          learningObjective: 'Describe ultrasound parameters.',
+          intendedDifficulty: 'intermediate',
+          cognitiveLevel: 'apply',
+          prompt: 'State ultrasound parameters of cholecystitis.',
+          expectedAnswerOutline: 'Wall thickening > 3 mm.',
+          requiredConcepts: ['wall thickening'],
+          maxMarks: 2,
+          criteria: [{id: 'c1', description: 'Wall thickening', maxPoints: 2}],
+          evidenceReferences: [],
+        },
+      ],
+      cautions: [],
+    });
+
+    const validOsceJson = JSON.stringify({
+      items: [
+        {
+          stationType: 'physical-examination',
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          learningObjective: 'Examine RUQ safely.',
+          intendedDifficulty: 'intermediate',
+          cognitiveLevel: 'apply',
+          title: 'RUQ Exam Station',
+          candidateInstructions: 'Examine comfortably.',
+          syntheticScenario: 'Simulated patient.',
+          examinerInstructions: 'Observe hygiene.',
+          durationMinutes: 8,
+          checklist: [{id: 'chk1', description: 'Hand hygiene', maxMarks: 2}],
+          globalRatingCriteria: [
+            {
+              id: 'gr1',
+              label: 'Communication',
+              description: 'Clear explanation',
+              scaleMin: 0,
+              scaleMax: 4,
+              weightMarks: 2,
+            },
+          ],
+          criticalActionIds: ['chk1'],
+          evidenceReferences: [],
+        },
+      ],
+      cautions: [],
+    });
+
+    const openaiMcq = new OpenAIProvider({
+      model: 'gpt-4.1-mini',
+      client: {responses: {create: vi.fn().mockResolvedValue({output_text: validMcqJson})}},
+    });
+    const mcqRes = await openaiMcq.execute({
+      ...sampleRequest,
+      task: 'assessment-mcq-generation',
+    });
+    expect(mcqRes.structuredPayload?.schema).toBe('AIMcqGenerationProposal');
+
+    const anthropicSeq = new AnthropicProvider({
+      model: 'claude-sonnet-4-5',
+      client: {
+        messages: {create: vi.fn().mockResolvedValue({content: [{type: 'text', text: validSeqJson}]})},
+      },
+    });
+    const seqRes = await anthropicSeq.execute({
+      ...sampleRequest,
+      task: 'assessment-seq-generation',
+    });
+    expect(seqRes.structuredPayload?.schema).toBe('AISeqGenerationProposal');
+
+    const geminiOsce = new GeminiProvider({
+      model: 'gemini-2.5-flash',
+      client: {models: {generateContent: vi.fn().mockResolvedValue({text: validOsceJson})}},
+    });
+    const osceRes = await geminiOsce.execute({
+      ...sampleRequest,
+      task: 'assessment-osce-generation',
+    });
+    expect(osceRes.structuredPayload?.schema).toBe('AIOsceGenerationProposal');
+
+    const badProvider = new OpenAIProvider({
+      model: 'gpt-4.1-mini',
+      client: {responses: {create: vi.fn().mockResolvedValue({output_text: validJsonOutput})}},
+    });
+    await expect(
+      badProvider.execute({...sampleRequest, task: 'assessment-mcq-generation'}),
+    ).rejects.toMatchObject({
+      structured: {code: 'INVALID_ASSESSMENT_PROPOSAL', category: 'provider'},
+    });
+  });
 });

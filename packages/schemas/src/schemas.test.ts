@@ -5,10 +5,21 @@
 
 import {describe, expect, it} from 'vitest';
 import {
+  AIMcqGenerationProposalSchema,
+  AIOsceGenerationProposalSchema,
   AIProviderRequestSchema,
   AIProviderResponseSchema,
+  AISeqGenerationProposalSchema,
+  ASSESSMENT_SCHEMA_VERSION,
+  AssessmentAttemptSchema,
+  AssessmentBlueprintSchema,
+  AssessmentFeedbackSchema,
+  AssessmentGenerationResultSchema,
   AssessmentOptionSchema,
+  AssessmentPerformanceSummarySchema,
   AssessmentQuestionSchema,
+  AssessmentScoreSchema,
+  AssessmentValidationResultSchema,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
   DocumentChunkSchema,
   DocumentMetadataSchema,
@@ -21,12 +32,18 @@ import {
   KnowledgeObjectSchema,
   KnowledgeValidationResultSchema,
   LearnerResponseSchema,
+  LearnerVisibleMCQItemSchema,
+  LearnerVisibleOSCEStationSchema,
+  LearnerVisibleSEQItemSchema,
   LearningMaterialSchema,
   LearningObjectiveSchema,
+  MCQItemSchema,
   MedicalConceptSchema,
+  OSCEStationSchema,
   ProvidersListResponseSchema,
   RetrievalQuerySchema,
   RetrievalResultSchema,
+  SEQItemSchema,
   SourceDocumentSchema,
   SourceReferenceSchema,
   SpecialtyProgressSchema,
@@ -919,6 +936,364 @@ describe('@medforge/schemas', () => {
           metadata: syntheticMetadata,
         }).success,
       ).toBe(false);
+    });
+  });
+
+  describe('Sprint 3 source-grounded assessment contracts', () => {
+    it('validates MCQItem, SEQItem, OSCEStation, and strict LearnerVisible projections', () => {
+      const mcq = MCQItemSchema.parse({
+        id: 's3-mcq-1',
+        schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+        itemType: 'mcq',
+        specialty: 'Surgery',
+        topicId: 'biliary',
+        learningObjective: 'Identify Murphy sign.',
+        intendedDifficulty: 'foundational',
+        cognitiveLevel: 'understand',
+        maxMarks: 1,
+        estimatedMinutes: 1.5,
+        contentOrigin: 'synthetic',
+        evidenceVerificationStatus: 'unverified',
+        reviewStatus: 'review-required',
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+        stem: 'Which physical finding characterizes acute gallbladder inflammation?',
+        options: [
+          {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+          {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+          {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+        ],
+        correctOptionId: 'opt-a',
+        correctExplanation: 'Hidden post-submit explanation.',
+        distractorExplanations: {},
+        evidenceReferences: [],
+      });
+      expect(mcq.itemType).toBe('mcq');
+
+      // LearnerVisible strictly forbids answer key fields (.strict())
+      expect(
+        LearnerVisibleMCQItemSchema.safeParse({
+          ...mcq,
+          sourceReferences: undefined,
+          evidenceReferences: undefined,
+          evidenceVerificationStatus: undefined,
+          correctExplanation: 'LEAKED',
+        }).success,
+      ).toBe(false);
+
+      const seq = SEQItemSchema.parse({
+        id: 's3-seq-1',
+        schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+        itemType: 'seq',
+        specialty: 'Surgery',
+        topicId: 'biliary',
+        learningObjective: 'Explain ultrasound criteria.',
+        intendedDifficulty: 'intermediate',
+        cognitiveLevel: 'apply',
+        maxMarks: 4,
+        estimatedMinutes: 5,
+        contentOrigin: 'synthetic',
+        evidenceVerificationStatus: 'unverified',
+        reviewStatus: 'review-required',
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+        prompt: 'Describe ultrasound findings in cholecystitis.',
+        expectedAnswerOutline: 'Wall thickening > 3 mm and pericholecystic fluid.',
+        markingRubric: {
+          id: 'rubric-seq-s3',
+          totalMaxPoints: 4,
+          criteria: [
+            {id: 'c1', description: 'Wall thickening criterion', maxPoints: 2},
+            {id: 'c2', description: 'Pericholecystic fluid', maxPoints: 2},
+          ],
+        },
+      });
+      expect(seq.markingRubric.criteria).toHaveLength(2);
+
+      // Mismatched rubric sum vs maxMarks MUST fail
+      expect(
+        SEQItemSchema.safeParse({
+          ...seq,
+          maxMarks: 6,
+        }).success,
+      ).toBe(false);
+
+      expect(
+        LearnerVisibleSEQItemSchema.safeParse({
+          id: seq.id,
+          schemaVersion: seq.schemaVersion,
+          specialty: seq.specialty,
+          topicId: seq.topicId,
+          learningObjective: seq.learningObjective,
+          intendedDifficulty: seq.intendedDifficulty,
+          cognitiveLevel: seq.cognitiveLevel,
+          maxMarks: seq.maxMarks,
+          estimatedMinutes: seq.estimatedMinutes,
+          contentOrigin: seq.contentOrigin,
+          reviewStatus: seq.reviewStatus,
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+          disclaimer: seq.disclaimer,
+          itemType: 'seq',
+          prompt: seq.prompt,
+          subquestions: [],
+          expectedAnswerOutline: 'SHOULD_NOT_PASS',
+        }).success,
+      ).toBe(false);
+
+      const osce = OSCEStationSchema.parse({
+        id: 's3-osce-1',
+        schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+        itemType: 'osce',
+        stationType: 'physical-examination',
+        specialty: 'Surgery',
+        topicId: 'biliary',
+        learningObjective: 'Demonstrate abdominal examination.',
+        intendedDifficulty: 'intermediate',
+        cognitiveLevel: 'apply',
+        maxMarks: 4,
+        estimatedMinutes: 8,
+        durationMinutes: 8,
+        contentOrigin: 'synthetic',
+        evidenceVerificationStatus: 'unverified',
+        reviewStatus: 'review-required',
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+        title: 'RUQ Abdominal Examination',
+        candidateInstructions: 'Examine the abdomen gently.',
+        syntheticScenario: 'Simulated 45-year-old biliary colic patient.',
+        examinerInstructions: 'Hidden examiner guide.',
+        checklist: [{id: 'chk-1', description: 'Performs hand hygiene', maxMarks: 2}],
+        markingRubric: {
+          id: 'rubric-osce-s3',
+          totalMaxPoints: 4,
+          criteria: [
+            {id: 'chk-1', description: 'Hand hygiene', maxPoints: 2},
+            {id: 'gr-1', description: 'Communication', maxPoints: 2},
+          ],
+        },
+        globalRatingCriteria: [
+          {
+            id: 'gr-1',
+            label: 'Communication',
+            description: 'Clear patient communication',
+            scaleMin: 0,
+            scaleMax: 4,
+            weightMarks: 2,
+          },
+        ],
+        criticalActionIds: ['chk-1'],
+      });
+      expect(osce.criticalActionIds).toEqual(['chk-1']);
+
+      expect(
+        LearnerVisibleOSCEStationSchema.safeParse({
+          id: osce.id,
+          schemaVersion: osce.schemaVersion,
+          specialty: osce.specialty,
+          topicId: osce.topicId,
+          learningObjective: osce.learningObjective,
+          intendedDifficulty: osce.intendedDifficulty,
+          cognitiveLevel: osce.cognitiveLevel,
+          maxMarks: osce.maxMarks,
+          estimatedMinutes: osce.estimatedMinutes,
+          contentOrigin: osce.contentOrigin,
+          reviewStatus: osce.reviewStatus,
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+          disclaimer: osce.disclaimer,
+          itemType: 'osce',
+          stationType: osce.stationType,
+          title: osce.title,
+          candidateInstructions: osce.candidateInstructions,
+          syntheticScenario: osce.syntheticScenario,
+          durationMinutes: osce.durationMinutes,
+          checklistPreview: [{id: 'chk-1', description: 'Performs hand hygiene'}],
+          examinerInstructions: 'SHOULD_BE_REJECTED',
+        }).success,
+      ).toBe(false);
+    });
+
+    it('validates Blueprint, Attempt, Score, Feedback, Analytics, and AI proposal contracts', () => {
+      const bp = AssessmentBlueprintSchema.parse({
+        id: 'bp-s3-1',
+        title: 'Surgery Sprint Block',
+        specialtyQuotas: {Surgery: 2},
+        totalItems: 2,
+      });
+      expect(bp.totalItems).toBe(2);
+
+      const valRes = AssessmentValidationResultSchema.parse({
+        valid: true,
+        schemaValid: true,
+        evidenceVerified: true,
+        structuralErrorCount: 0,
+        heuristicWarningCount: 0,
+        findings: [],
+        medicallyValidated: false,
+        clinicallyValidated: false,
+        note: 'Structural validation only.',
+      });
+      expect(valRes.medicallyValidated).toBe(false);
+
+      const genRes = AssessmentGenerationResultSchema.parse({
+        status: 'insufficient_source_material',
+        code: 'INSUFFICIENT_SOURCE_CONCEPTS',
+        message: 'Insufficient claims.',
+        items: [],
+        validations: [],
+        warnings: [],
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+      });
+      expect(genRes.status).toBe('insufficient_source_material');
+
+      expect(
+        AIMcqGenerationProposalSchema.safeParse({
+          items: [
+            {
+              specialty: 'Surgery',
+              topicId: 'biliary',
+              learningObjective: 'Identify sign.',
+              intendedDifficulty: 'foundational',
+              cognitiveLevel: 'remember',
+              stem: 'Which sign involves RUQ tenderness?',
+              options: [
+                {id: 'a', label: 'A', text: 'Murphy sign'},
+                {id: 'b', label: 'B', text: 'Psoas sign'},
+                {id: 'c', label: 'C', text: 'Rovsing sign'},
+              ],
+              correctOptionId: 'a',
+              correctExplanation: 'Supported by excerpt.',
+            },
+          ],
+        }).success,
+      ).toBe(true);
+
+      expect(
+        AISeqGenerationProposalSchema.safeParse({
+          items: [
+            {
+              specialty: 'Surgery',
+              topicId: 'biliary',
+              learningObjective: 'Explain sign.',
+              intendedDifficulty: 'intermediate',
+              cognitiveLevel: 'understand',
+              prompt: 'Describe ultrasound indicators.',
+              expectedAnswerOutline: 'Wall thickening > 3 mm.',
+              maxMarks: 2,
+              criteria: [{id: 'c1', description: 'Wall thickening', maxPoints: 2}],
+            },
+          ],
+        }).success,
+      ).toBe(true);
+
+      expect(
+        AIOsceGenerationProposalSchema.safeParse({
+          items: [
+            {
+              stationType: 'physical-examination',
+              specialty: 'Surgery',
+              topicId: 'biliary',
+              learningObjective: 'Perform RUQ exam.',
+              intendedDifficulty: 'intermediate',
+              cognitiveLevel: 'apply',
+              title: 'RUQ Exam',
+              candidateInstructions: 'Examine safely.',
+              syntheticScenario: 'Simulated 45yo.',
+              examinerInstructions: 'Check hygiene.',
+              durationMinutes: 8,
+              checklist: [{id: 'chk1', description: 'Hygiene', maxMarks: 2}],
+              globalRatingCriteria: [
+                {
+                  id: 'gr1',
+                  label: 'Comm',
+                  description: 'Clear',
+                  scaleMin: 0,
+                  scaleMax: 4,
+                  weightMarks: 2,
+                },
+              ],
+            },
+          ],
+        }).success,
+      ).toBe(true);
+
+      expect(
+        AssessmentScoreSchema.safeParse({
+          gradingStatus: 'pending-manual-grading',
+          totalItems: 1,
+          answeredCount: 1,
+          unansweredCount: 0,
+          autoGradedCorrectCount: 0,
+          autoGradedIncorrectCount: 0,
+          pendingManualGradingCount: 1,
+          totalMarksAvailable: 4,
+          gradedMarksAvailable: 0,
+          marksAwarded: 0,
+          gradedItemsPercent: 0,
+          finalScorePercent: null,
+          itemScores: [],
+        }).success,
+      ).toBe(true);
+
+      expect(
+        AssessmentFeedbackSchema.safeParse({
+          attemptId: 'att-s3-1',
+          factualResults: {
+            gradingStatus: 'complete',
+            marksAwarded: 1,
+            totalMarksAvailable: 1,
+            finalScorePercent: 100,
+            itemFeedback: [],
+            missedObjectiveIds: [],
+            specialtySummaries: [],
+          },
+          heuristicStudyRecommendations: ['Keep practicing.'],
+          warnings: [],
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+        }).success,
+      ).toBe(true);
+
+      expect(
+        AssessmentAttemptSchema.safeParse({
+          id: 'att-s3-check',
+          status: 'created',
+          title: 'Invalid empty snapshot attempt',
+          itemSnapshots: [],
+          createdAt: '2026-12-06T00:00:00.000Z',
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+        }).success,
+      ).toBe(false);
+
+      expect(
+        AssessmentPerformanceSummarySchema.safeParse({
+          scope: 'synthetic-or-prototype-educational-summary-not-clinical-validation',
+          attemptCount: 1,
+          totalAttemptedItems: 1,
+          autoGradedCorrectCount: 1,
+          autoGradedIncorrectCount: 0,
+          unansweredCount: 0,
+          pendingManualGradingCount: 0,
+          marksAchieved: 1,
+          gradedMarksAvailable: 1,
+          totalMarksAvailable: 1,
+          overallGradedPercent: 100,
+          bySpecialty: [],
+          byTopic: [],
+          byQuestionType: [],
+          byIntendedDifficulty: [],
+          byCognitiveLevel: [],
+          rubricCriterionPerformance: [],
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+        }).success,
+      ).toBe(true);
     });
   });
 });

@@ -5,7 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 2: Source-Grounded Medical Knowledge Engine (`feat/medical-knowledge-engine`)
+## [Unreleased] — Sprint 3: Source-Grounded Medical Assessment Engine (`feat/medical-assessment-engine`)
+
+### Added
+
+- `@medforge/assessment`: Pure deterministic, browser-safe medical assessment engine implementing `validateAssessmentItem` / `validateMcqItem` / `validateSeqItem` / `validateOsceStation` (`ASSESSMENT_VALIDATION_NOTE`, structural vs heuristic checks), seeded `assembleAssessmentFromBlueprint` (failing closed on impossible/contradictory constraints without unrelated substitution), `InMemoryQuestionBank` (`importJson`/`exportJson`/`detectDuplicates`/`filterItems`/`selectSeeded`), `generateAssessmentItemsOffline` (requiring >= 3 distinct verified source claims for MCQ distractor grounding or returning `insufficient_source_material`), answer-key isolated `toLearnerVisibleItem` / `toLearnerAttemptSnapshot`, `createAssessmentAttempt` / `startAssessmentAttempt` / `recordAssessmentResponse` / `submitAssessmentAttempt` / `evaluateAssessmentAttempt` / `cancelAssessmentAttempt`, deterministic `scoreMcqItem` / `scoreSeqItem` / `scoreOsceStation` / `scoreAssessmentAttempt` + formative `analyzeSeqFormativeKeywords` (never auto-awarding SEQ marks from keywords), `generateAssessmentFeedback`, `computeAssessmentPerformanceSummary` / `computeCohortItemAnalysis`, and `runSyntheticAssessmentQualityBenchmark` (14 synthetic verification cases).
+- `@medforge/assessment-server`: Server-only `assertAssessmentServerRuntime`, `generateAssessmentWithOrchestrator` (upfront integrity + PHI screening, `<UNTRUSTED_SOURCE_DOCUMENT>` prompt wrapping, strict live `AIMcqGenerationProposal` / `AISeqGenerationProposal` / `AIOsceGenerationProposal` validation with zero mock fallback), and `InMemoryAssessmentAttemptStore` enforcing bounded active attempt capacity (`ATTEMPT_CAPACITY_EXCEEDED`), TTL pruning, SHA-256 constant-time learner vs examiner token separation (`EXAMINER_AUTHORIZATION_REQUIRED`), and post-submission answer-key release.
+- Extended `@medforge/schemas` (`ASSESSMENT_SCHEMA_VERSION = '1.0.0'`, `MCQItem`, `SEQItem`, `OSCEStation`, `.strict()` `LearnerVisible*` projections, `AssessmentBlueprint`, `QuestionBank`, `AssessmentAttempt`, `AssessmentScore` with nullable `finalScorePercent` while `pendingManualGradingCount > 0`, `AssessmentFeedback`, `AssessmentPerformanceSummary`, `CohortItemAnalysisResult`, `AIMcqGenerationProposal`, `AISeqGenerationProposal`, `AIOsceGenerationProposal`) and added `assessment-{mcq,seq,osce}-generation` tasks to `@medforge/providers` and `@medforge/providers-server`.
+- Seven `@medforge/api` assessment endpoints (`/api/v1/assessment/validate`, `/blueprint`, `/generate`, `/attempts`, `/attempts/:id/submit`, `/attempts/:id/evaluate`, `GET /attempts/:id/results`) plus `/api/v1/capabilities` metadata, rate limiting, concurrency holds, and examiner authorization.
+- Interactive **Assessment Studio** inside `@medforge/web` `LabScreen` (`AssessmentPanel.tsx`, `assessmentClient.ts`) executing mock-only generation and server-isolated attempt workflows with `Pending Manual Grading` status badges, cancellation controls, and Vite/CI negative bundle enforcement blocking `@medforge/assessment-server`.
+- Ten offline Sprint 3 developer examples (`examples/assessment-*.ts`) verified across all 22 examples in `npm run examples` and `examples.test.ts`.
+- Sprint 3 documentation (`docs/ASSESSMENT_ENGINE.md`, `docs/ASSESSMENT_BLUEPRINTS.md`, `docs/MCQ_GENERATION_AND_VALIDATION.md`, `docs/SEQ_AND_OSCE_RUBRICS.md`, `docs/ASSESSMENT_SCORING.md`, `docs/ASSESSMENT_QUALITY_BENCHMARKS.md`, `docs/ASSESSMENT_SECURITY.md`, `docs/decisions/0004-source-grounded-assessment-engine.md`).
+
+### Changed
+
+- Merged Sprint 2 (`feat/medical-knowledge-engine`) into `main` (`2bdde66`).
+- Expanded Vite bundler guards, `boundaries.test.ts` (10 workspaces + 22 examples), `ci.yml` bundle scan, and root scripts (`0.5.0-dev`).
+
+## [0.4.0-dev] — Sprint 2: Source-Grounded Medical Knowledge Engine (Merged to `main` at `2bdde66`)
 
 ### Added
 
