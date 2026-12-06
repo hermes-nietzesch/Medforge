@@ -18,6 +18,7 @@ import {
   assertAssessmentServerRuntime,
   generateAssessmentWithOrchestrator,
   InMemoryAssessmentAttemptStore,
+  InMemoryAssessmentDraftStore,
 } from './index.js';
 
 function createSampleSource(textOverride?: string) {
@@ -473,20 +474,29 @@ describe('@medforge/assessment-server', () => {
       releaseExplanationsOnSubmit: true,
     });
 
-    // Verify learner snapshot strips answer keys and examiner instructions
+    // Attempt creation NEVER discloses any examiner credential
+    expect('examinerAccessToken' in created1).toBe(false);
+    expect(JSON.stringify(created1)).not.toContain(serverExaminerToken);
+
+    // Verify learner snapshot strips answer keys, examiner instructions, and OSCE checklist preview
     expect('correctOptionId' in created1.snapshot.items[0]!).toBe(false);
     expect('correctExplanation' in created1.snapshot.items[0]!).toBe(false);
     expect('examinerInstructions' in created1.snapshot.items[1]!).toBe(false);
+    expect('checklistPreview' in created1.snapshot.items[1]!).toBe(false);
     expect(JSON.stringify(created1.snapshot)).not.toContain('correctOptionId');
     expect(JSON.stringify(created1.snapshot)).not.toContain('Secret key explanation');
     expect(JSON.stringify(created1.snapshot)).not.toContain('Secret examiner instructions');
+    expect(JSON.stringify(created1.snapshot)).not.toContain('Explains daily weight monitoring');
 
     // Results denied prior to submit
     expect(() => store.getResults(created1.attemptId, created1.learnerAccessToken, 'learner')).toThrow(
-      /not released until submission/,
+      /unavailable while attempt/i,
     );
 
-    // Learner token rejected on manual evaluation
+    // Learner token rejected on examiner view and manual evaluation
+    expect(() => store.getResults(created1.attemptId, created1.learnerAccessToken, 'examiner')).toThrow(
+      /examiner authorization/i,
+    );
     expect(() =>
       store.evaluateAttempt(created1.attemptId, created1.learnerAccessToken, [
         {
@@ -530,5 +540,78 @@ describe('@medforge/assessment-server', () => {
     expect(store.activeCount).toBe(0);
     const createdAfterTtl = store.createAttempt({items: [mcq]});
     expect(createdAfterTtl.snapshot.items).toHaveLength(1);
+  });
+
+  it('fails closed when examinerAuthToken is unconfigured and isolates drafts in InMemoryAssessmentDraftStore', () => {
+    let clockMs = 1_765_000_500_000;
+    const unconfiguredStore = new InMemoryAssessmentAttemptStore({
+      maxActiveAttempts: 4,
+      ttlMs: 60_000,
+      now: () => clockMs,
+    });
+    const mcq = MCQItemSchema.parse({
+      id: 'mcq-fc-1',
+      schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+      itemType: 'mcq',
+      specialty: 'Cardiology',
+      topicId: 'heart-failure',
+      learningObjective: 'Identify loop diuretic.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which agent inhibits Na-K-2Cl cotransport?',
+      options: [
+        {id: 'opt-1', label: 'A', text: 'Furosemide'},
+        {id: 'opt-2', label: 'B', text: 'Metoprolol'},
+        {id: 'opt-3', label: 'C', text: 'Lisinopril'},
+      ],
+      correctOptionId: 'opt-1',
+      correctExplanation: 'SECRET_EXPLANATION_FOR_DRAFT_TEST',
+      distractorExplanations: {},
+      evidenceReferences: [],
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+    });
+
+    const created = unconfiguredStore.createAttempt({items: [mcq]});
+    const arbitraryToken = randomBytes(24).toString('hex');
+    expect(() =>
+      unconfiguredStore.getResults(created.attemptId, arbitraryToken, 'examiner'),
+    ).toThrow(/not configured/i);
+    expect(() =>
+      unconfiguredStore.evaluateAttempt(created.attemptId, arbitraryToken, []),
+    ).toThrow(/not configured/i);
+
+    // Draft store isolates answer keys, verifies ownership token, enforces capacity/TTL, and clones items
+    const draftStore = new InMemoryAssessmentDraftStore({
+      maxDrafts: 2,
+      ttlMs: 10_000,
+      now: () => clockMs,
+    });
+    const draft = draftStore.storeDraft({title: 'Draft 1', items: [mcq]});
+    expect(JSON.stringify(draft.learnerPreviewItems)).not.toContain('correctOptionId');
+    expect(JSON.stringify(draft.learnerPreviewItems)).not.toContain('SECRET_EXPLANATION_FOR_DRAFT_TEST');
+
+    // Wrong draft token fails closed
+    expect(() =>
+      draftStore.resolveDraftItems(draft.draftId, randomBytes(24).toString('hex')),
+    ).toThrow(/draft ownership token/i);
+
+    // Mutation of returned draft items does not corrupt stored draft
+    const fetchedDraft = draftStore.resolveDraftItems(draft.draftId, draft.draftAccessToken);
+    (fetchedDraft.items[0] as {specialty: string}).specialty = 'MUTATED';
+    const refetchedDraft = draftStore.resolveDraftItems(draft.draftId, draft.draftAccessToken);
+    expect(refetchedDraft.items[0]!.specialty).toBe('Cardiology');
+
+    // Capacity bound & TTL pruning
+    draftStore.storeDraft({title: 'Draft 2', items: [mcq]});
+    expect(() => draftStore.storeDraft({title: 'Draft 3', items: [mcq]})).toThrow(/capacity/i);
+    clockMs += 15_000;
+    expect(draftStore.activeCount).toBe(0);
   });
 });

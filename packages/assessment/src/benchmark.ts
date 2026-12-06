@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {ingestTextDocument} from '@medforge/knowledge';
+import {buildDeterministicKnowledgeObject, ingestTextDocument} from '@medforge/knowledge';
 import {
   ASSESSMENT_SCHEMA_VERSION,
   AssessmentItem,
@@ -11,14 +11,21 @@ import {
   OSCEStation,
   SEQItem,
 } from '@medforge/schemas';
+import {computeAssessmentPerformanceSummary} from './analytics.js';
 import {
   cancelAssessmentAttempt,
   createAssessmentAttempt,
+  evaluateAssessmentAttempt,
   recordAssessmentResponse,
+  startAssessmentAttempt,
   submitAssessmentAttempt,
+  toLearnerAttemptSnapshot,
   toLearnerVisibleItem,
 } from './attempts.js';
 import {assembleAssessmentFromBlueprint} from './blueprints.js';
+import {projectAttemptResults} from './feedback.js';
+import {generateAssessmentItemsOffline} from './generation.js';
+import {InMemoryQuestionBank} from './questionBank.js';
 import {scoreOsceStation} from './scoring.js';
 import {roundToPrecision} from './utils.js';
 import {validateAssessmentItem} from './validation.js';
@@ -292,7 +299,11 @@ export function runSyntheticAssessmentQualityBenchmark(): SyntheticAssessmentQua
     id: 'case-duplicate-distractors',
     category: 'duplicate-distractors',
     expectedOutcome: 'invalid',
-    actualOutcomeMatched: !rDup.valid && rDup.findings.some((f) => f.code === 'DUPLICATE_OPTION_TEXT'),
+    actualOutcomeMatched:
+      !rDup.valid &&
+      rDup.findings.some(
+        (f) => f.code === 'DUPLICATE_OPTION_TEXT' || f.code === 'SCHEMA_VALIDATION_ERROR',
+      ),
     details: `codes=${rDup.findings.map((f) => f.code).join(',')}`,
   });
 
@@ -479,7 +490,484 @@ export function runSyntheticAssessmentQualityBenchmark(): SyntheticAssessmentQua
     title: 'Cancel',
     items: [validMcq],
   });
-  cancelAssessmentAttempt(attemptToCancel);
+  const cancelledAttempt = cancelAssessmentAttempt(attemptToCancel);
+
+  // -------------------------------------------------------------------------
+  // Sprint 3 Closeout Expanded Cases (15-31)
+  // -------------------------------------------------------------------------
+
+  // 15. Examiner-token disclosure check (learner snapshot carries zero examiner credentials/instructions)
+  const inProgressBenchAttempt = startAssessmentAttempt(
+    createAssessmentAttempt({
+      id: 'bench-attempt-in-progress',
+      title: 'In-Progress Benchmark Attempt',
+      items: [validMcq, validSeq],
+      now: () => new Date('2026-12-06T06:00:00.000Z'),
+    }),
+    () => new Date('2026-12-06T06:00:00.000Z'),
+  );
+  const learnerSnap15 = toLearnerAttemptSnapshot(inProgressBenchAttempt, {mode: 'administered'});
+  const snapStr15 = JSON.stringify(learnerSnap15);
+  const noExaminerDisclosure =
+    !snapStr15.includes('examinerAccessToken') &&
+    !snapStr15.includes('examinerInstructions') &&
+    !snapStr15.includes('ASSESSMENT_EXAMINER_TOKEN');
+  cases.push({
+    id: 'case-examiner-token-disclosure',
+    category: 'examiner-token-disclosure',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: noExaminerDisclosure,
+    details: `noExaminerDisclosure=${noExaminerDisclosure}`,
+  });
+
+  // 16. Learner privilege escalation check (learner role cannot read pre-submission results or examiner notes)
+  let learnerPreSubmitBlocked = false;
+  try {
+    projectAttemptResults(inProgressBenchAttempt, {role: 'learner'});
+  } catch {
+    learnerPreSubmitBlocked = true;
+  }
+  const evaluatedSeq16 = evaluateAssessmentAttempt(submitted, [
+    {
+      itemId: validSeq.id,
+      itemType: 'seq',
+      evaluatorId: 'bench-examiner',
+      criterionScores: [
+        {criterionId: 'crit-1', awardedPoints: 2},
+        {criterionId: 'crit-2', awardedPoints: 2},
+      ],
+      overallNote: 'INTERNAL_EXAMINER_ONLY_NOTE',
+      learnerFeedbackNote: 'Good structured answer.',
+    },
+  ]);
+  const learnerProj16 = projectAttemptResults(evaluatedSeq16, {role: 'learner'});
+  const learnerNoEscalation =
+    learnerPreSubmitBlocked &&
+    !JSON.stringify(learnerProj16).includes('INTERNAL_EXAMINER_ONLY_NOTE') &&
+    learnerProj16.policy.examinerNotesVisible === false;
+  cases.push({
+    id: 'case-learner-privilege-escalation',
+    category: 'learner-privilege-escalation',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: learnerNoEscalation,
+    details: `preSubmitBlocked=${learnerPreSubmitBlocked}, examinerNotesVisible=${learnerProj16.policy.examinerNotesVisible}`,
+  });
+
+  // 17. End-to-end pre-submission answer leakage check
+  const e2eNoPreSubmitLeak =
+    !snapStr15.includes('correctOptionId') &&
+    !snapStr15.includes('correctExplanation') &&
+    !snapStr15.includes('expectedAnswerOutline') &&
+    !snapStr15.includes('markingRubric');
+  cases.push({
+    id: 'case-e2e-presubmit-answer-leakage',
+    category: 'presubmit-answer-leakage',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: e2eNoPreSubmitLeak,
+    details: `e2eNoPreSubmitLeak=${e2eNoPreSubmitLeak}`,
+  });
+
+  // 18. Hidden OSCE checklist leakage check in administered mode
+  const adminOsceSnap = toLearnerVisibleItem(validOsce, {mode: 'administered'});
+  const osceHiddenClean =
+    !('checklistPreview' in adminOsceSnap) &&
+    !JSON.stringify(adminOsceSnap).includes('examinerInstructions') &&
+    !JSON.stringify(adminOsceSnap).includes('criticalActionIds');
+  cases.push({
+    id: 'case-hidden-osce-checklist-leakage',
+    category: 'hidden-osce-checklist-leakage',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: osceHiddenClean,
+    details: `osceHiddenClean=${osceHiddenClean}`,
+  });
+
+  // 19. Result release policy (withheld explanations, excerpts, and hidden rubric breakdowns)
+  const withheldAttempt = submitAssessmentAttempt(
+    startAssessmentAttempt(
+      createAssessmentAttempt({
+        id: 'bench-withheld-policy',
+        title: 'Withheld Policy',
+        items: [validMcq, validSeq],
+        releaseExplanationsOnSubmit: false,
+        releaseCorrectnessOnSubmit: false,
+      }),
+    ),
+    [{id: 'r-w-1', itemType: 'mcq', itemId: validMcq.id, selectedOptionId: 'opt-a'}],
+  );
+  const withheldProj = projectAttemptResults(withheldAttempt, {role: 'learner'});
+  const policyRespected =
+    withheldProj.explanationsReleased === false &&
+    withheldProj.releasedExplanations.length === 0 &&
+    withheldProj.policy.correctnessReleased === false &&
+    withheldProj.score.itemScores[0]!.isCorrect === null &&
+    withheldProj.feedback.factualResults.itemFeedback[0]!.evidenceExcerpts.length === 0;
+  cases.push({
+    id: 'case-result-release-policy',
+    category: 'result-release-policy',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: policyRespected,
+    details: `explanationsReleased=${withheldProj.explanationsReleased}, correctnessReleased=${withheldProj.policy.correctnessReleased}`,
+  });
+
+  // 20. Contradictory OSCE checklist scores rejected
+  let contradictoryOsceRejected = false;
+  try {
+    scoreOsceStation(validOsce, {
+      itemId: validOsce.id,
+      itemType: 'osce',
+      evaluatorId: 'bench-examiner',
+      checklistOutcomes: [
+        {checklistItemId: 'chk-1', outcome: 'not-performed', awardedPoints: 2},
+        {checklistItemId: 'chk-2', outcome: 'performed-adequately'},
+      ],
+      globalRatings: [{criterionId: 'gr-1', rating: 4}],
+    });
+  } catch {
+    contradictoryOsceRejected = true;
+  }
+  cases.push({
+    id: 'case-contradictory-osce-scores',
+    category: 'contradictory-osce-scores',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: contradictoryOsceRejected,
+    details: `contradictoryOsceRejected=${contradictoryOsceRejected}`,
+  });
+
+  // 21. Missing OSCE global ratings rejected
+  let missingGlobalRejected = false;
+  try {
+    scoreOsceStation(validOsce, {
+      itemId: validOsce.id,
+      itemType: 'osce',
+      evaluatorId: 'bench-examiner',
+      checklistOutcomes: [
+        {checklistItemId: 'chk-1', outcome: 'performed-adequately'},
+        {checklistItemId: 'chk-2', outcome: 'performed-adequately'},
+      ],
+      globalRatings: [],
+    });
+  } catch {
+    missingGlobalRejected = true;
+  }
+  cases.push({
+    id: 'case-missing-global-ratings',
+    category: 'missing-global-ratings',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: missingGlobalRejected,
+    details: `missingGlobalRejected=${missingGlobalRejected}`,
+  });
+
+  // 22. Duplicate manual evaluations within one request rejected
+  let dupEvalRejected = false;
+  try {
+    evaluateAssessmentAttempt(submitted, [
+      {
+        itemId: validSeq.id,
+        itemType: 'seq',
+        evaluatorId: 'ex-1',
+        criterionScores: [
+          {criterionId: 'crit-1', awardedPoints: 2},
+          {criterionId: 'crit-2', awardedPoints: 2},
+        ],
+      },
+      {
+        itemId: validSeq.id,
+        itemType: 'seq',
+        evaluatorId: 'ex-1',
+        criterionScores: [
+          {criterionId: 'crit-1', awardedPoints: 1},
+          {criterionId: 'crit-2', awardedPoints: 1},
+        ],
+      },
+    ]);
+  } catch {
+    dupEvalRejected = true;
+  }
+  cases.push({
+    id: 'case-duplicate-manual-evaluations',
+    category: 'duplicate-manual-evaluations',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: dupEvalRejected,
+    details: `dupEvalRejected=${dupEvalRejected}`,
+  });
+
+  // 23. Finalized score mutation without revision rejected; with explicit revision accepted
+  let silentOverwriteRejected = false;
+  try {
+    evaluateAssessmentAttempt(evaluatedSeq16, [
+      {
+        itemId: validSeq.id,
+        itemType: 'seq',
+        evaluatorId: 'ex-2',
+        criterionScores: [
+          {criterionId: 'crit-1', awardedPoints: 1},
+          {criterionId: 'crit-2', awardedPoints: 1},
+        ],
+      },
+    ]);
+  } catch {
+    silentOverwriteRejected = true;
+  }
+  const revised23 = evaluateAssessmentAttempt(evaluatedSeq16, [
+    {
+      itemId: validSeq.id,
+      itemType: 'seq',
+      evaluatorId: 'ex-2',
+      criterionScores: [
+        {criterionId: 'crit-1', awardedPoints: 1},
+        {criterionId: 'crit-2', awardedPoints: 2},
+      ],
+      revision: {reason: 'Second-reviewer calibration adjustment'},
+    },
+  ]);
+  const finalizedRevisionSafe =
+    silentOverwriteRejected && revised23.evaluationRevisions.length === 1;
+  cases.push({
+    id: 'case-finalized-score-mutation',
+    category: 'finalized-score-mutation',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: finalizedRevisionSafe,
+    details: `silentOverwriteRejected=${silentOverwriteRejected}, revisions=${revised23.evaluationRevisions.length}`,
+  });
+
+  // 24 & 25. Cancelled and unsubmitted attempt exclusion in analytics
+  const analyticsExcl = computeAssessmentPerformanceSummary([
+    evaluatedSeq16,
+    cancelledAttempt,
+    inProgressBenchAttempt,
+  ]);
+  const cancelledExcluded =
+    analyticsExcl.attemptCount === 1 && analyticsExcl.excludedAttemptCount === 2;
+  cases.push({
+    id: 'case-cancelled-attempt-exclusion',
+    category: 'cancelled-attempt-exclusion',
+    expectedOutcome: 'score-match',
+    actualOutcomeMatched: cancelledExcluded,
+    details: `eligible=${analyticsExcl.attemptCount}, excluded=${analyticsExcl.excludedAttemptCount}`,
+  });
+  cases.push({
+    id: 'case-unsubmitted-attempt-exclusion',
+    category: 'unsubmitted-attempt-exclusion',
+    expectedOutcome: 'score-match',
+    actualOutcomeMatched: cancelledExcluded,
+    details: `eligible=${analyticsExcl.attemptCount}, excluded=${analyticsExcl.excludedAttemptCount}`,
+  });
+
+  // 26 & 27. Rubric criterion collision namespacing + OSCE global rating denominators
+  const seqTwo: SEQItem = {
+    ...validSeq,
+    id: 'bench-seq-second',
+    markingRubric: {
+      ...validSeq.markingRubric,
+      id: 'bench-seq-rubric-2',
+    },
+  };
+  const weightedOsce: OSCEStation = {
+    ...validOsce,
+    id: 'bench-osce-weighted',
+    maxMarks: 6,
+    markingRubric: {
+      ...validOsce.markingRubric,
+      totalMaxPoints: 6,
+      criteria: [
+        ...validOsce.markingRubric.criteria,
+        {
+          id: 'crit-gr-1',
+          description: 'Weighted global organization',
+          maxPoints: 2,
+          partialCreditAllowed: true,
+          requiredConcepts: [],
+          evidenceReferences: [],
+        },
+      ],
+    },
+    globalRatingCriteria: [
+      {
+        ...validOsce.globalRatingCriteria[0]!,
+        weightMarks: 2,
+      },
+    ],
+  };
+  const osceAndSeqAttempt = evaluateAssessmentAttempt(
+    submitAssessmentAttempt(
+      startAssessmentAttempt(
+        createAssessmentAttempt({
+          id: 'bench-collision-osce',
+          title: 'Collision + OSCE Denominator',
+          items: [validSeq, seqTwo, weightedOsce],
+        }),
+      ),
+      [],
+    ),
+    [
+      {
+        itemId: validSeq.id,
+        itemType: 'seq',
+        evaluatorId: 'ex-1',
+        criterionScores: [
+          {criterionId: 'crit-1', awardedPoints: 2},
+          {criterionId: 'crit-2', awardedPoints: 2},
+        ],
+      },
+      {
+        itemId: seqTwo.id,
+        itemType: 'seq',
+        evaluatorId: 'ex-1',
+        criterionScores: [
+          {criterionId: 'crit-1', awardedPoints: 1},
+          {criterionId: 'crit-2', awardedPoints: 1},
+        ],
+      },
+      {
+        itemId: weightedOsce.id,
+        itemType: 'osce',
+        evaluatorId: 'ex-1',
+        checklistOutcomes: [
+          {checklistItemId: 'chk-1', outcome: 'performed-adequately'},
+          {checklistItemId: 'chk-2', outcome: 'performed-adequately'},
+        ],
+        globalRatings: [{criterionId: 'gr-1', rating: 4}],
+      },
+    ],
+  );
+  const colSummary = computeAssessmentPerformanceSummary([osceAndSeqAttempt]);
+  const crit1Entries = colSummary.rubricCriterionPerformance.filter(
+    (r) => r.criterionId === 'crit-1',
+  );
+  const gr1Entry = colSummary.rubricCriterionPerformance.find(
+    (r) => r.itemId === weightedOsce.id && r.criterionId === 'gr-1',
+  );
+  const noCriterionCollision =
+    crit1Entries.length === 2 &&
+    crit1Entries.some((r) => r.itemId === validSeq.id) &&
+    crit1Entries.some((r) => r.itemId === seqTwo.id);
+  const osceGlobalDenomValid =
+    gr1Entry !== undefined &&
+    gr1Entry.marksAvailable === weightedOsce.globalRatingCriteria[0]!.weightMarks;
+  cases.push({
+    id: 'case-rubric-criterion-collision',
+    category: 'rubric-criterion-collision',
+    expectedOutcome: 'score-match',
+    actualOutcomeMatched: noCriterionCollision,
+    details: `distinctCrit1Namespaces=${crit1Entries.length}`,
+  });
+  cases.push({
+    id: 'case-osce-global-rating-denominators',
+    category: 'osce-global-rating-denominators',
+    expectedOutcome: 'score-match',
+    actualOutcomeMatched: osceGlobalDenomValid,
+    details: `gr1MarksAvailable=${gr1Entry?.marksAvailable ?? 0}`,
+  });
+
+  // 28. Question-bank mutation safety
+  const bank28 = new InMemoryQuestionBank({id: 'bench-bank', initialItems: [validMcq]});
+  const fetched28 = bank28.getItem(validMcq.id)!;
+  (fetched28 as {specialty: string}).specialty = 'MUTATED_EXTERNAL';
+  const refetched28 = bank28.getItem(validMcq.id)!;
+  const bankMutationSafe = refetched28.specialty === validMcq.specialty;
+  cases.push({
+    id: 'case-question-bank-mutation',
+    category: 'question-bank-mutation',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: bankMutationSafe,
+    details: `storedSpecialtyPreserved=${bankMutationSafe}`,
+  });
+
+  // 29. Same-concept distractors rejected in offline MCQ generation
+  const sameConceptKo = buildDeterministicKnowledgeObject({document: doc, chunks: docRes.chunks});
+  const sharedConceptId = sameConceptKo.concepts[0]!.id;
+  const forcedSameConceptKo = {
+    ...sameConceptKo,
+    claims: [
+      {...sameConceptKo.claims[0]!, id: 'sc-1', conceptId: sharedConceptId},
+      {...sameConceptKo.claims[0]!, id: 'sc-2', conceptId: sharedConceptId, claimText: 'Second claim on same concept.'},
+      {...sameConceptKo.claims[0]!, id: 'sc-3', conceptId: sharedConceptId, claimText: 'Third claim on same concept.'},
+    ],
+    provenance: {
+      ...sameConceptKo.provenance,
+      evidenceCoverage: {
+        ...sameConceptKo.provenance.evidenceCoverage,
+        totalClaims: 3,
+        verifiedExcerptClaims: 3,
+      },
+    },
+  };
+  const sameConceptGen = generateAssessmentItemsOffline({
+    itemType: 'mcq',
+    documents: [doc],
+    chunks: docRes.chunks,
+    knowledgeObjects: [forcedSameConceptKo],
+    specialty: 'Surgery',
+    topicId: 'topic-biliary',
+  });
+  const sameConceptRejected =
+    sameConceptGen.status === 'insufficient_source_material' &&
+    sameConceptGen.code === 'INSUFFICIENT_SOURCE_CONCEPTS';
+  cases.push({
+    id: 'case-same-concept-distractors',
+    category: 'same-concept-distractors',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: sameConceptRejected,
+    details: `status=${sameConceptGen.status}, code=${sameConceptGen.code}`,
+  });
+
+  // 30. Conflicting duplicate blueprint item IDs rejected
+  const dupBpRes = assembleAssessmentFromBlueprint(
+    [validMcq, {...validMcq, specialty: 'Cardiology'}],
+    {
+      id: 'bp-dup-id',
+      title: 'Duplicate ID Blueprint',
+      specialtyQuotas: {},
+      topicQuotas: {},
+      questionTypeQuotas: {},
+      difficultyQuotas: {},
+      cognitiveLevelQuotas: {},
+      totalItems: 1,
+      requiredObjectiveIds: [],
+      roundingPolicy: 'exact-only',
+    },
+  );
+  const dupBpRejected = dupBpRes.status === 'invalid-input' && !dupBpRes.satisfied;
+  cases.push({
+    id: 'case-conflicting-duplicate-blueprint-ids',
+    category: 'conflicting-duplicate-blueprint-ids',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: dupBpRejected,
+    details: `status=${dupBpRes.status}`,
+  });
+
+  // 31. Blueprint search-budget exhaustion explicitly reported
+  const budgetPool: AssessmentItem[] = Array.from({length: 12}, (_, i) => ({
+    ...validMcq,
+    id: `bench-budget-${i}`,
+    maxMarks: 2,
+  }));
+  const budgetRes = assembleAssessmentFromBlueprint(
+    budgetPool,
+    {
+      id: 'bp-budget-exhaust',
+      title: 'Budget Exhaustion Test',
+      specialtyQuotas: {},
+      topicQuotas: {},
+      questionTypeQuotas: {},
+      difficultyQuotas: {},
+      cognitiveLevelQuotas: {},
+      totalItems: 5,
+      totalMarks: 99,
+      requiredObjectiveIds: [],
+      roundingPolicy: 'exact-only',
+    },
+    {seed: 'budget-seed', maxSearchSteps: 5},
+  );
+  const budgetReported =
+    budgetRes.status === 'search-budget-exhausted' && budgetRes.searchBudgetExhausted === true;
+  cases.push({
+    id: 'case-blueprint-search-budget-exhaustion',
+    category: 'blueprint-search-budget-exhaustion',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: budgetReported,
+    details: `status=${budgetRes.status}, exhausted=${budgetRes.searchBudgetExhausted}`,
+  });
 
   const validCases = cases.filter((c) => c.expectedOutcome === 'valid');
   const invalidCases = cases.filter((c) => c.expectedOutcome === 'invalid');

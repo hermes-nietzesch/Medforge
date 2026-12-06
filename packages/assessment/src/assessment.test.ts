@@ -27,6 +27,7 @@ import {
   generateAssessmentFeedback,
   generateAssessmentItemsOffline,
   InMemoryQuestionBank,
+  projectAttemptResults,
   recordAssessmentResponse,
   runSyntheticAssessmentQualityBenchmark,
   scoreAssessmentAttempt,
@@ -268,7 +269,11 @@ describe('@medforge/assessment deterministic engine', () => {
     });
     const dupRes = validateAssessmentItem(dupText);
     expect(dupRes.valid).toBe(false);
-    expect(dupRes.findings.some((f) => f.code === 'DUPLICATE_OPTION_TEXT')).toBe(true);
+    expect(
+      dupRes.findings.some(
+        (f) => f.code === 'DUPLICATE_OPTION_TEXT' || f.code === 'SCHEMA_VALIDATION_ERROR',
+      ),
+    ).toBe(true);
 
     // Heuristic warning only (still structurally valid)
     const leakyMcq = makeSampleMcq('mcq-leaky', {
@@ -659,11 +664,151 @@ describe('@medforge/assessment deterministic engine', () => {
 
     const bench = runSyntheticAssessmentQualityBenchmark();
     expect(bench.evaluationScope).toBe('synthetic-software-evaluation-not-clinical-validation');
-    expect(bench.evaluatedCaseCount).toBeGreaterThanOrEqual(12);
+    expect(bench.evaluatedCaseCount).toBe(31);
+    expect(bench.cases.every((c) => c.actualOutcomeMatched)).toBe(true);
     expect(bench.expectedValidAcceptanceRate).toBe(1);
     expect(bench.expectedInvalidRejectionRate).toBe(1);
     expect(bench.evidenceVerificationAccuracy).toBe(1);
     expect(bench.scoringCorrectnessRate).toBe(1);
     expect(bench.answerKeyIsolationPassed).toBe(true);
+  });
+
+  it('enforces Sprint 3 closeout scoring, manual evaluation revision, result release policy, and validation invariants', () => {
+    const mcq = makeSampleMcq('mcq-closeout-1');
+    const seq = makeSampleSeq('seq-closeout-1');
+    const baseOsce = makeSampleOsce('osce-closeout-1');
+    const osce: OSCEStation = {
+      ...baseOsce,
+      maxMarks: 6,
+      markingRubric: {
+        ...baseOsce.markingRubric,
+        totalMaxPoints: 6,
+        criteria: [
+          ...baseOsce.markingRubric.criteria,
+          {
+            id: 'crit-gr-comm',
+            description: 'Weighted communication rating',
+            maxPoints: 2,
+            partialCreditAllowed: true,
+            requiredConcepts: [],
+            evidenceReferences: [],
+          },
+        ],
+      },
+      globalRatingCriteria: [
+        {
+          ...baseOsce.globalRatingCriteria[0]!,
+          weightMarks: 2,
+        },
+      ],
+    };
+
+    // Validation without source context ALWAYS returns evidenceVerified: false
+    const noSourceVal = validateAssessmentItem(mcq);
+    expect(noSourceVal.evidenceVerified).toBe(false);
+
+    // Declared verified-excerpt without source evidence flags mismatch when source context is provided
+    const {doc, chunks} = makeValidSourceFixture();
+    const ungroundedDeclared = {
+      ...mcq,
+      id: 'mcq-ungrounded-declared',
+      evidenceVerificationStatus: 'verified-excerpt' as const,
+      evidenceReferences: [],
+    };
+    const mismatchVal = validateAssessmentItem(ungroundedDeclared, {documents: [doc], chunks});
+    expect(mismatchVal.declaredEvidenceMatchesVerified).toBe(false);
+    expect(mismatchVal.findings.some((f) => f.code === 'DECLARED_EVIDENCE_STATUS_MISMATCH')).toBe(
+      true,
+    );
+
+    // Submitted attempt with releaseCorrectnessOnSubmit: false & releaseExplanationsOnSubmit: false
+    const attempt = submitAssessmentAttempt(
+      startAssessmentAttempt(
+        createAssessmentAttempt({
+          id: 'att-closeout-policy',
+          title: 'Policy Test',
+          items: [mcq, seq, osce],
+          releaseExplanationsOnSubmit: false,
+          releaseCorrectnessOnSubmit: false,
+        }),
+      ),
+      [
+        {id: 'r-1', itemType: 'mcq', itemId: mcq.id, selectedOptionId: 'opt-a'},
+        {id: 'r-2', itemType: 'seq', itemId: seq.id, responseText: 'Wall thickening'},
+      ],
+    );
+
+    const learnerView = projectAttemptResults(attempt, {role: 'learner'});
+    expect(learnerView.policy.explanationsReleased).toBe(false);
+    expect(learnerView.policy.correctnessReleased).toBe(false);
+    expect(learnerView.score.itemScores[0]!.correct).toBeUndefined();
+    expect(JSON.stringify(learnerView)).not.toContain('correctExplanation');
+
+    // Examiner view can see full details
+    const examinerView = projectAttemptResults(attempt, {role: 'examiner'});
+    expect(examinerView.policy.explanationsReleased).toBe(true);
+    expect(examinerView.policy.correctnessReleased).toBe(true);
+
+    // Failed manual evaluation leaves attempt unchanged (upfront atomic validation)
+    expect(() =>
+      evaluateAssessmentAttempt(attempt, [
+        {
+          itemId: seq.id,
+          itemType: 'seq',
+          evaluatorId: 'ex-1',
+          criterionScores: [
+            {criterionId: 'crit-us', awardedPoints: 2},
+            {criterionId: 'crit-cvs', awardedPoints: 2},
+          ],
+        },
+        {
+          itemId: osce.id,
+          itemType: 'osce',
+          evaluatorId: 'ex-1',
+          checklistOutcomes: [
+            {checklistItemId: 'chk-intro', outcome: 'not-performed', awardedPoints: 2},
+            {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
+          ],
+          globalRatings: [{criterionId: 'gr-comm', rating: 3}],
+        },
+      ]),
+    ).toThrow(/not-performed/i);
+    expect(attempt.manualEvaluations).toHaveLength(0);
+
+    // Authorized global rating override accepted when allowAuthorizedScoreOverride=true, rejected when omitted
+    expect(() =>
+      evaluateAssessmentAttempt(attempt, [
+        {
+          itemId: osce.id,
+          itemType: 'osce',
+          evaluatorId: 'ex-1',
+          checklistOutcomes: [
+            {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
+            {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
+          ],
+          globalRatings: [{criterionId: 'gr-comm', rating: 2, awardedMarks: 2}],
+        },
+      ]),
+    ).toThrow(/allowAuthorizedScoreOverride/i);
+
+    const evaluatedOnce = evaluateAssessmentAttempt(attempt, [
+      {
+        itemId: osce.id,
+        itemType: 'osce',
+        evaluatorId: 'ex-1',
+        checklistOutcomes: [
+          {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
+          {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
+        ],
+        globalRatings: [
+          {criterionId: 'gr-comm', rating: 2, awardedMarks: 2, allowAuthorizedScoreOverride: true},
+        ],
+        examinerNote: 'INTERNAL_EXAMINER_ONLY_NOTE',
+        learnerFeedbackNote: 'LEARNER_VISIBLE_NOTE',
+      },
+    ]);
+    const learnerAfterEval = projectAttemptResults(evaluatedOnce, {role: 'learner'});
+    expect(JSON.stringify(learnerAfterEval)).not.toContain('INTERNAL_EXAMINER_ONLY_NOTE');
+    expect(JSON.stringify(learnerAfterEval)).toContain('LEARNER_VISIBLE_NOTE');
   });
 });

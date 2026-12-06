@@ -7,6 +7,8 @@ import {
   AssessmentAttempt,
   AssessmentFeedback,
   AssessmentFeedbackSchema,
+  AssessmentScore,
+  AssessmentScoreSchema,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
 } from '@medforge/schemas';
 import {scoreAssessmentAttempt} from './scoring.js';
@@ -14,30 +16,70 @@ import {roundToPrecision} from './utils.js';
 
 export interface GenerateFeedbackOptions {
   releaseExplanations?: boolean;
+  releaseCorrectness?: boolean;
+  role?: 'learner' | 'examiner';
+}
+
+export interface ResultProjectionPolicyOptions {
+  role: 'learner' | 'examiner';
+  releaseExplanations?: boolean;
+  releaseCorrectness?: boolean;
+}
+
+export interface ReleasedExplanationProjection {
+  itemId: string;
+  itemType: 'mcq' | 'seq' | 'osce';
+  correctOptionId?: string;
+  correctExplanation?: string;
+  distractorExplanations?: Record<string, string>;
+  expectedAnswerOutline?: string;
+  examinerInstructions?: string;
+}
+
+export interface ProjectedAttemptResults {
+  attemptId: string;
+  role: 'learner' | 'examiner';
+  status: AssessmentAttempt['status'];
+  policy: {
+    correctnessReleased: boolean;
+    explanationsReleased: boolean;
+    examinerNotesVisible: boolean;
+    rubricDetailsReleased: boolean;
+  };
+  score: AssessmentScore;
+  feedback: AssessmentFeedback;
+  explanationsReleased: boolean;
+  releasedExplanations: ReleasedExplanationProjection[];
 }
 
 /**
  * Produces structured educational feedback from an AssessmentAttempt while keeping
  * factual scored outcomes strictly separated from heuristic study recommendations.
- * Never releases answer keys/explanations before submission and never claims that
- * a single incorrect answer establishes lack of competence or mastery.
+ * Never releases answer keys, explanations, or evidence excerpts before submission,
+ * and respects separate correctness vs explanation release flags.
  */
 export function generateAssessmentFeedback(
   attempt: AssessmentAttempt,
   options: GenerateFeedbackOptions = {},
 ): AssessmentFeedback {
+  const role = options.role ?? 'learner';
   const isPostSubmission = attempt.status === 'submitted' || attempt.status === 'evaluated';
   const releaseExplanations =
-    isPostSubmission && (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
+    role === 'examiner'
+      ? (options.releaseExplanations ?? true)
+      : isPostSubmission && (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
+  const releaseCorrectness =
+    role === 'examiner'
+      ? true
+      : isPostSubmission &&
+        (options.releaseCorrectness ?? attempt.releaseCorrectnessOnSubmit ?? true);
 
-  const score =
-    attempt.score ??
-    scoreAssessmentAttempt({
-      items: attempt.itemSnapshots,
-      responses: attempt.responses,
-      manualEvaluations: attempt.manualEvaluations,
-      negativeMarking: attempt.negativeMarking,
-    });
+  const score = scoreAssessmentAttempt({
+    items: attempt.itemSnapshots,
+    responses: attempt.responses,
+    manualEvaluations: attempt.manualEvaluations,
+    negativeMarking: attempt.negativeMarking,
+  });
 
   const scoreByItemId = new Map(score.itemScores.map((s) => [s.itemId, s]));
   const missedObjectiveSet = new Set<string>();
@@ -67,7 +109,7 @@ export function generateAssessmentFeedback(
     const missedItem =
       itemScore.isCorrect === false ||
       (itemScore.marksAwarded !== null && itemScore.marksAwarded < itemScore.marksAvailable);
-    if (missedItem) {
+    if (missedItem && (releaseCorrectness || releaseExplanations)) {
       for (const objId of item.objectiveIds) {
         missedObjectiveSet.add(objId);
       }
@@ -98,7 +140,7 @@ export function generateAssessmentFeedback(
       specialty: item.specialty,
       topicId: item.topicId,
       gradingStatus: itemScore.gradingStatus,
-      marksAwarded: itemScore.marksAwarded,
+      marksAwarded: releaseCorrectness ? itemScore.marksAwarded : null,
       marksAvailable: itemScore.marksAvailable,
       explanationReleased: releaseExplanations,
       correctAnswerId,
@@ -136,6 +178,8 @@ export function generateAssessmentFeedback(
   ];
   if (!isPostSubmission) {
     warnings.unshift('Explanations and answer keys remain withheld until the attempt is submitted.');
+  } else if (!releaseExplanations) {
+    warnings.unshift('Detailed explanations, answer keys, and hidden rubric breakdowns are withheld by attempt release policy.');
   }
 
   return AssessmentFeedbackSchema.parse({
@@ -155,4 +199,117 @@ export function generateAssessmentFeedback(
     clinicallyValidated: false,
     disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
   });
+}
+
+/**
+ * Centralized, explicit result projection policy separating learner vs examiner views,
+ * pre-submission vs post-submission states, correctness release vs explanation release,
+ * internal examiner notes vs explicit learner-facing feedback, and hidden rubric protection.
+ */
+export function projectAttemptResults(
+  attempt: AssessmentAttempt,
+  options: ResultProjectionPolicyOptions,
+): ProjectedAttemptResults {
+  const isExaminer = options.role === 'examiner';
+  const isSubmittedOrEvaluated =
+    attempt.status === 'submitted' || attempt.status === 'evaluated';
+
+  if (!isExaminer && !isSubmittedOrEvaluated) {
+    throw new Error(
+      `Learner results are unavailable while attempt "${attempt.id}" is in status "${attempt.status}".`,
+    );
+  }
+
+  const rawScore = scoreAssessmentAttempt({
+    items: attempt.itemSnapshots,
+    responses: attempt.responses,
+    manualEvaluations: attempt.manualEvaluations,
+    negativeMarking: attempt.negativeMarking,
+  });
+
+  const correctnessReleased = isExaminer
+    ? true
+    : (options.releaseCorrectness ?? attempt.releaseCorrectnessOnSubmit ?? true);
+  const explanationsReleased = isExaminer
+    ? (options.releaseExplanations ?? true)
+    : (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
+  const rubricDetailsReleased = isExaminer || explanationsReleased;
+  const examinerNotesVisible = isExaminer;
+
+  // Sanitize AssessmentScore for learners so hidden rubric breakdowns, internal examiner notes,
+  // and withheld per-item correctness never leak through raw score objects.
+  const projectedScore: AssessmentScore = isExaminer
+    ? rawScore
+    : AssessmentScoreSchema.parse({
+        ...rawScore,
+        itemScores: rawScore.itemScores.map((itemScore) => ({
+          itemId: itemScore.itemId,
+          itemType: itemScore.itemType,
+          gradingStatus: itemScore.gradingStatus,
+          marksAvailable: itemScore.marksAvailable,
+          marksAwarded: correctnessReleased ? itemScore.marksAwarded : null,
+          isCorrect: correctnessReleased ? itemScore.isCorrect : null,
+          selectedOptionId: itemScore.selectedOptionId,
+          criterionBreakdown: rubricDetailsReleased
+            ? itemScore.criterionBreakdown.map((c) => ({
+                criterionId: c.criterionId,
+                awardedPoints: c.awardedPoints,
+              }))
+            : [],
+          criticalActionOmissions: rubricDetailsReleased ? itemScore.criticalActionOmissions : [],
+          // Internal examinerNote is NEVER returned to learners; only explicit learnerFeedbackNote
+          ...(itemScore.learnerFeedbackNote
+            ? {learnerFeedbackNote: itemScore.learnerFeedbackNote}
+            : {}),
+        })),
+      });
+
+  const feedback = generateAssessmentFeedback(attempt, {
+    role: options.role,
+    releaseExplanations: explanationsReleased,
+    releaseCorrectness: correctnessReleased,
+  });
+
+  const releasedExplanations: ReleasedExplanationProjection[] = explanationsReleased
+    ? attempt.itemSnapshots.map((item) => {
+        if (item.itemType === 'mcq') {
+          return {
+            itemId: item.id,
+            itemType: 'mcq' as const,
+            correctOptionId: item.correctOptionId,
+            correctExplanation: item.correctExplanation,
+            distractorExplanations: item.distractorExplanations,
+          };
+        }
+        if (item.itemType === 'seq') {
+          return {
+            itemId: item.id,
+            itemType: 'seq' as const,
+            expectedAnswerOutline: item.expectedAnswerOutline,
+          };
+        }
+        return {
+          itemId: item.id,
+          itemType: 'osce' as const,
+          // Examiner instructions are restricted exclusively to examiners
+          ...(isExaminer ? {examinerInstructions: item.examinerInstructions} : {}),
+        };
+      })
+    : [];
+
+  return {
+    attemptId: attempt.id,
+    role: options.role,
+    status: attempt.status,
+    policy: {
+      correctnessReleased,
+      explanationsReleased,
+      examinerNotesVisible,
+      rubricDetailsReleased,
+    },
+    score: projectedScore,
+    feedback,
+    explanationsReleased,
+    releasedExplanations,
+  };
 }

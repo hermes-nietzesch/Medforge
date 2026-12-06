@@ -1279,7 +1279,7 @@ describe('@medforge/api integration tests', () => {
       ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
     };
 
-    // 3. Mock assessment generation succeeds without auth & produces verified unreviewed MCQ
+    // 3. Mock assessment generation defaults to administered mode with zero answer-key disclosure
     const mockGenRes = await app.request('/api/v1/assessment/generate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -1299,22 +1299,33 @@ describe('@medforge/api integration tests', () => {
       }),
     });
     expect(mockGenRes.status).toBe(200);
-    const mockGenBody = (await mockGenRes.json()) as {
+    const mockGenRaw = await mockGenRes.text();
+    expect(mockGenRaw).not.toContain('correctOptionId');
+    expect(mockGenRaw).not.toContain('correctExplanation');
+    expect(mockGenRaw).not.toContain('distractorExplanations');
+    const mockGenBody = JSON.parse(mockGenRaw) as {
       status: string;
+      mode: string;
       executionMode: string;
       simulated: boolean;
-      items: Array<Record<string, unknown>>;
+      draftId: string;
+      draftAccessToken: string;
+      learnerPreviewItems: Array<Record<string, unknown>>;
     };
     expect(mockGenBody.status).toBe('ok');
+    expect(mockGenBody.mode).toBe('administered');
     expect(mockGenBody.executionMode).toBe('mock');
     expect(mockGenBody.simulated).toBe(true);
-    expect(mockGenBody.items).toHaveLength(1);
+    expect(mockGenBody.draftId).toMatch(/^draft-/);
+    expect(mockGenBody.draftAccessToken).toBeTruthy();
+    expect(mockGenBody.learnerPreviewItems).toHaveLength(1);
 
-    // 4. Live assessment generation rejects unauthenticated request (401) and accepts Bearer auth
+    // 4. Live assessment generation rejects unauthenticated request (401) and accepts Bearer auth in authoring mode
     const unauthGen = await app.request('/api/v1/assessment/generate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
+        mode: 'authoring',
         document: ingestion.document,
         chunks: ingestion.chunks,
         request: {
@@ -1335,6 +1346,7 @@ describe('@medforge/api integration tests', () => {
         Authorization: `Bearer ${authToken}`,
       },
       body: JSON.stringify({
+        mode: 'authoring',
         document: ingestion.document,
         chunks: ingestion.chunks,
         request: {
@@ -1349,11 +1361,15 @@ describe('@medforge/api integration tests', () => {
     expect(liveGen.status).toBe(200);
     const liveBody = (await liveGen.json()) as {
       status: string;
+      mode: string;
       executionMode: string;
+      securityDisclosure: string;
       items: Array<Record<string, unknown>>;
     };
     expect(liveBody.status).toBe('ok');
+    expect(liveBody.mode).toBe('authoring');
     expect(liveBody.executionMode).toBe('live');
+    expect(liveBody.securityDisclosure).toMatch(/authoring/i);
     expect(liveBody.items).toHaveLength(1);
 
     // 5. Validate & blueprint endpoints work deterministically
@@ -1417,34 +1433,77 @@ describe('@medforge/api integration tests', () => {
     expect(bpBody.satisfied).toBe(true);
     expect(bpBody.selectedItems).toHaveLength(2);
 
-    // 6. Server-administered attempt isolates answer keys & enforces examiner-only evaluation
-    const attemptCreateRes = await app.request('/api/v1/assessment/attempts', {
+    // 6. Server-administered attempt rejects client-supplied items, requires server draft + X-Draft-Token,
+    //    never returns examinerAccessToken, isolates answer keys, and enforces examiner-only evaluation
+    const clientSuppliedBlocked = await app.request('/api/v1/assessment/attempts', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        title: 'API Isolated Practice',
+        mode: 'administered',
+        title: 'Client-Supplied Rejected',
         items: [liveBody.items[0], seqItem],
+      }),
+    });
+    expect(clientSuppliedBlocked.status).toBe(400);
+
+    // Create a server-side draft via POST /api/v1/assessment/drafts
+    const draftCreateRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        title: 'API Isolated Practice Draft',
+        items: [liveBody.items[0], seqItem],
+      }),
+    });
+    expect(draftCreateRes.status).toBe(201);
+    const draftCreateRaw = await draftCreateRes.text();
+    expect(draftCreateRaw).not.toContain('correctOptionId');
+    expect(draftCreateRaw).not.toContain('markingRubric');
+    const createdDraft = JSON.parse(draftCreateRaw) as {
+      draftId: string;
+      draftAccessToken: string;
+      learnerPreviewItems: Array<Record<string, unknown>>;
+    };
+    expect(createdDraft.learnerPreviewItems).toHaveLength(2);
+
+    const attemptCreateRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': createdDraft.draftAccessToken,
+      },
+      body: JSON.stringify({
+        mode: 'administered',
+        draftId: createdDraft.draftId,
+        title: 'API Isolated Practice',
         releaseExplanationsOnSubmit: true,
       }),
     });
     expect(attemptCreateRes.status).toBe(201);
     const createdText = await attemptCreateRes.text();
+    expect(createdText).not.toContain('examinerAccessToken');
+    expect(createdText).not.toContain(serverExaminerToken);
     const created = JSON.parse(createdText) as {
       attemptId: string;
       learnerAccessToken: string;
-      examinerAccessToken: string;
       snapshot: {items: Array<Record<string, unknown>>};
     };
     expect(JSON.stringify(created.snapshot)).not.toContain('correctOptionId');
     expect(JSON.stringify(created.snapshot)).not.toContain('correctExplanation');
     expect(JSON.stringify(created.snapshot)).not.toContain('markingRubric');
 
-    // Pre-submission results blocked for learner
+    // Pre-submission results blocked for learner, and learner token blocked from ?view=examiner
     const preResults = await app.request(
       `/api/v1/assessment/attempts/${created.attemptId}/results`,
       {headers: {'X-Attempt-Token': created.learnerAccessToken}},
     );
     expect(preResults.status).toBe(400);
+
+    const learnerExaminerViewBlocked = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/results?view=examiner`,
+      {headers: {'X-Examiner-Token': created.learnerAccessToken}},
+    );
+    expect(learnerExaminerViewBlocked.status).toBe(403);
 
     // Submit learner responses
     const submitRes = await app.request(
@@ -1527,19 +1586,143 @@ describe('@medforge/api integration tests', () => {
     expect(evalBody.score.gradingStatus).toBe('complete');
     expect(evalBody.score.marksAwarded).toBe(3);
 
+    // Overwriting an existing evaluation without revision metadata fails closed (400),
+    // and succeeds with explicit revision.reason
+    const silentOverwriteRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': serverExaminerToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'faculty-examiner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 1}],
+            },
+          ],
+        }),
+      },
+    );
+    expect(silentOverwriteRes.status).toBe(400);
+
+    const revisedEvalRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': serverExaminerToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'faculty-examiner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 1}],
+              revision: {reason: 'Re-graded after rubric calibration review.'},
+            },
+          ],
+        }),
+      },
+    );
+    expect(revisedEvalRes.status).toBe(200);
+
     // Capacity exceeded (429) once active limit (2) reached
     const secondAttempt = await app.request('/api/v1/assessment/attempts', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({items: [seqItem]}),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': createdDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: createdDraft.draftId}),
     });
     expect(secondAttempt.status).toBe(201);
 
     const thirdAttempt = await app.request('/api/v1/assessment/attempts', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({items: [seqItem]}),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': createdDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: createdDraft.draftId}),
     });
     expect(thirdAttempt.status).toBe(429);
+  });
+
+  it('fails closed on examiner endpoints when ASSESSMENT_EXAMINER_TOKEN is unconfigured', async () => {
+    const app = createApp(loadServerConfig({NODE_ENV: 'test'}));
+    const ingestRes = await app.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'fail-closed-examiner.md',
+        specialty: 'Surgery',
+        chunkOptions: {maxChunkChars: 110, overlapChars: 0},
+        contentText: [
+          '## Concept 1\nMurphy sign indicates focal RUQ tenderness.',
+          '## Concept 2\nGallbladder wall thickening > 3 mm supports acute cholecystitis.',
+          '## Concept 3\nClearing the hepatocystic triangle reduces bile duct injury risk.',
+          '## Concept 4\nEarly cholecystectomy shortens hospital length of stay.',
+        ].join('\n\n'),
+      }),
+    });
+    const {ingestion} = (await ingestRes.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+    const genRes = await app.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'mock',
+        },
+      }),
+    });
+    const genBody = (await genRes.json()) as {draftId: string; draftAccessToken: string};
+    const attemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': genBody.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: genBody.draftId}),
+    });
+    const created = (await attemptRes.json()) as {attemptId: string; learnerAccessToken: string};
+
+    const randomAttemptToken = randomBytes(24).toString('hex');
+    const unconfiguredExaminerView = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/results?view=examiner`,
+      {headers: {'X-Examiner-Token': randomAttemptToken}},
+    );
+    expect(unconfiguredExaminerView.status).toBe(403);
+    const unconfViewBody = (await unconfiguredExaminerView.json()) as {error: {code: string}};
+    expect(unconfViewBody.error.code).toBe('EXAMINER_AUTHORIZATION_NOT_CONFIGURED');
+
+    const unconfiguredEval = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': randomAttemptToken,
+        },
+        body: JSON.stringify({evaluations: []}),
+      },
+    );
+    expect(unconfiguredEval.status).toBe(403);
+    const unconfEvalBody = (await unconfiguredEval.json()) as {error: {code: string}};
+    expect(unconfEvalBody.error.code).toBe('EXAMINER_AUTHORIZATION_NOT_CONFIGURED');
   });
 });

@@ -335,20 +335,91 @@ export function validateAssessmentItem(
     runOsceStructuralAndHeuristicChecks(item, findings);
   }
 
-  // Verify item-level EvidenceReferences and rubric/checklist EvidenceReferences
-  const allRefs: EvidenceReference[] = [...item.evidenceReferences];
-  if (item.itemType === 'seq' || item.itemType === 'osce') {
-    for (const criterion of item.markingRubric.criteria) {
-      allRefs.push(...criterion.evidenceReferences);
+  // Verify item-level EvidenceReferences and rubric/checklist EvidenceReferences independently
+  const itemRefCount = item.evidenceReferences.length;
+  let totalRefs = itemRefCount;
+  let totalVerified = 0;
+  let hadAnyEvidenceFailure = false;
+
+  if (context.documents && context.chunks) {
+    const itemCheck = checkEvidenceList(
+      item.evidenceReferences,
+      context,
+      findings,
+      item.id,
+      'evidenceReferences',
+      sourceIntegrityValid,
+    );
+    totalVerified += itemCheck.verifiedCount;
+    if (itemCheck.hadFailure) hadAnyEvidenceFailure = true;
+
+    if (item.itemType === 'seq' || item.itemType === 'osce') {
+      for (let i = 0; i < item.markingRubric.criteria.length; i += 1) {
+        const criterion = item.markingRubric.criteria[i]!;
+        totalRefs += criterion.evidenceReferences.length;
+        if (criterion.evidenceReferences.length > 0) {
+          const cCheck = checkEvidenceList(
+            criterion.evidenceReferences,
+            context,
+            findings,
+            item.id,
+            `markingRubric.criteria[${i}].evidenceReferences`,
+            sourceIntegrityValid,
+          );
+          totalVerified += cCheck.verifiedCount;
+          if (cCheck.hadFailure) hadAnyEvidenceFailure = true;
+        } else if (itemRefCount > 0) {
+          findings.push({
+            severity: 'warning',
+            code: 'CRITERION_WITHOUT_DEDICATED_EVIDENCE',
+            message: `Rubric criterion "${criterion.id}" has no dedicated EvidenceReference; item-level excerpt does not independently verify every rubric criterion.`,
+            itemId: item.id,
+            field: `markingRubric.criteria[${i}].evidenceReferences`,
+          });
+        }
+      }
     }
-  }
-  if (item.itemType === 'osce') {
-    for (const checkItem of item.checklist) {
-      allRefs.push(...checkItem.evidenceReferences);
+
+    if (item.itemType === 'osce') {
+      for (let i = 0; i < item.checklist.length; i += 1) {
+        const checkItem = item.checklist[i]!;
+        totalRefs += checkItem.evidenceReferences.length;
+        if (checkItem.evidenceReferences.length > 0) {
+          const kCheck = checkEvidenceList(
+            checkItem.evidenceReferences,
+            context,
+            findings,
+            item.id,
+            `checklist[${i}].evidenceReferences`,
+            sourceIntegrityValid,
+          );
+          totalVerified += kCheck.verifiedCount;
+          if (kCheck.hadFailure) hadAnyEvidenceFailure = true;
+        } else if (itemRefCount > 0) {
+          findings.push({
+            severity: 'warning',
+            code: 'CHECKLIST_ITEM_WITHOUT_DEDICATED_EVIDENCE',
+            message: `OSCE checklist item "${checkItem.id}" has no dedicated EvidenceReference.`,
+            itemId: item.id,
+            field: `checklist[${i}].evidenceReferences`,
+          });
+        }
+      }
+    }
+  } else {
+    if (item.itemType === 'seq' || item.itemType === 'osce') {
+      for (const criterion of item.markingRubric.criteria) {
+        totalRefs += criterion.evidenceReferences.length;
+      }
+    }
+    if (item.itemType === 'osce') {
+      for (const checkItem of item.checklist) {
+        totalRefs += checkItem.evidenceReferences.length;
+      }
     }
   }
 
-  if (allRefs.length === 0) {
+  if (totalRefs === 0) {
     if (item.evidenceVerificationStatus === 'verified-excerpt' || context.requireVerifiedEvidence) {
       findings.push({
         severity: 'error',
@@ -368,25 +439,48 @@ export function validateAssessmentItem(
     }
   }
 
+  // Without source documents/chunks, evidence is NEVER verified (schemaValid !== evidenceVerified)
   let evidenceVerified = false;
+  let declaredEvidenceMatchesVerified = true;
   if (context.documents && context.chunks) {
-    const refReport = checkEvidenceList(
-      allRefs,
-      context,
-      findings,
-      item.id,
-      'evidenceReferences',
-      sourceIntegrityValid,
-    );
     evidenceVerified =
       sourceIntegrityValid &&
-      !refReport.hadFailure &&
-      refReport.verifiedCount > 0 &&
-      allRefs.length > 0 &&
-      item.evidenceVerificationStatus === 'verified-excerpt';
+      !hadAnyEvidenceFailure &&
+      totalVerified > 0 &&
+      totalRefs > 0 &&
+      totalVerified === totalRefs;
+
+    if (item.evidenceVerificationStatus === 'verified-excerpt' && !evidenceVerified) {
+      declaredEvidenceMatchesVerified = false;
+      findings.push({
+        severity: 'error',
+        code: 'DECLARED_EVIDENCE_STATUS_MISMATCH',
+        message: `Item "${item.id}" declares evidenceVerificationStatus="verified-excerpt" but verified ${totalVerified}/${totalRefs} evidence reference(s).`,
+        itemId: item.id,
+        field: 'evidenceVerificationStatus',
+      });
+    }
+    if (context.requireVerifiedEvidence && !evidenceVerified) {
+      findings.push({
+        severity: 'error',
+        code: 'EVIDENCE_VERIFICATION_REQUIRED',
+        message: `Item "${item.id}" failed mandatory source evidence verification.`,
+        itemId: item.id,
+        field: 'evidenceReferences',
+      });
+    }
   } else {
-    evidenceVerified =
-      allRefs.length > 0 && item.evidenceVerificationStatus === 'verified-excerpt';
+    evidenceVerified = false;
+    if (context.requireVerifiedEvidence) {
+      declaredEvidenceMatchesVerified = false;
+      findings.push({
+        severity: 'error',
+        code: 'MISSING_SOURCE_CONTEXT_FOR_VERIFICATION',
+        message: `Item "${item.id}" requires verified evidence, but no source documents/chunks were supplied.`,
+        itemId: item.id,
+        field: 'sourceContext',
+      });
+    }
   }
 
   const structuralErrorCount = findings.filter((f) => f.severity === 'error').length;
@@ -396,6 +490,7 @@ export function validateAssessmentItem(
     valid: structuralErrorCount === 0,
     schemaValid: true,
     evidenceVerified: structuralErrorCount === 0 && evidenceVerified,
+    declaredEvidenceMatchesVerified,
     structuralErrorCount,
     heuristicWarningCount,
     findings,

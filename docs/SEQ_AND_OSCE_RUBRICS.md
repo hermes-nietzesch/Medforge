@@ -21,8 +21,9 @@ Each `SEQItem` enforces:
 Each `OSCEStation` models:
 - `stationType`: `'history-taking' | 'physical-examination' | 'investigation-interpretation' | 'clinical-communication' | 'procedural-knowledge' | 'clinical-reasoning'`.
 - `checklist`: ordered steps with `maxMarks`, optional `partialCreditMarks`, `required` flag, and optional grounded `evidenceReferences`.
-- `globalRatingCriteria`: weighted domain ratings (`scaleMin`, `scaleMax`, `weightMarks`).
+- `globalRatingCriteria`: weighted domain ratings (`scaleMin`, `scaleMax`, `weightMarks`). Colliding criterion IDs across `checklist` and `globalRatingCriteria` are rejected at schema and scoring layers.
 - `criticalActionIds`: checklist IDs representing essential safety/action steps; any `'not-performed'` outcome is recorded in `criticalActionOmissions` even when overall marks are positive.
 - Invariant: `sum(checklist.maxMarks) + sum(globalRatingCriteria.weightMarks) === markingRubric.totalMaxPoints === OSCEStation.maxMarks`.
+- Manual evaluation enforces strict outcome-to-score consistency (`not-performed` -> `0`, `performed-adequately` -> `maxMarks`, `partially-performed` -> `partialCreditMarks` or strictly within `(0, maxMarks)`), requires all checklist items and all global rating criteria, and validates weighted global rating scores against the linear formula unless `allowAuthorizedScoreOverride: true` is set.
 
-Learner views receive only `LearnerVisibleOSCEStation` (`title`, `candidateInstructions`, `syntheticScenario`, `durationMinutes`, and `checklistPreview` descriptions — **no** `examinerInstructions`, checklist point values, or `criticalActionIds`).
+Learner views receive only `LearnerVisibleOSCEStation` (`title`, `candidateInstructions`, `syntheticScenario`, and `durationMinutes`). In **administered mode** (default), `checklistPreview` is omitted entirely alongside `examinerInstructions`, checklist point values, and `criticalActionIds` so learners cannot infer the scoring checklist prior to submission.

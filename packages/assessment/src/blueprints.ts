@@ -8,18 +8,26 @@ import {
   AssessmentBlueprintSchema,
   AssessmentDifficulty,
   AssessmentItem,
+  AssessmentItemSchema,
   CognitiveLevel,
 } from '@medforge/schemas';
 import {approxEqual, seededShuffle} from './utils.js';
 
 export interface BlueprintAssemblyResult {
+  status: 'satisfied' | 'impossible' | 'search-budget-exhausted' | 'invalid-input';
   satisfied: boolean;
+  searchBudgetExhausted: boolean;
   blueprintId: string;
   selectedItems: AssessmentItem[];
   totalMarks: number;
   estimatedMinutes: number;
   unmetConstraints: string[];
   resolutionNotes: string[];
+}
+
+export interface BlueprintAssemblyOptions {
+  seed?: string;
+  maxSearchSteps?: number;
 }
 
 function sumRecordValues(record: Record<string, number | undefined>): number {
@@ -43,21 +51,49 @@ function sumRecordValues(record: Record<string, number | undefined>): number {
 export function assembleAssessmentFromBlueprint(
   bankItems: readonly AssessmentItem[],
   rawBlueprint: AssessmentBlueprint,
-  options: {seed?: string} = {},
+  options: BlueprintAssemblyOptions = {},
 ): BlueprintAssemblyResult {
   const blueprint = AssessmentBlueprintSchema.parse(rawBlueprint);
   const seed = options.seed ?? blueprint.id;
+  const maxSearchSteps = Math.max(1, options.maxSearchSteps ?? 20_000);
   const resolutionNotes: string[] = [];
   const unmetConstraints: string[] = [];
 
-  // Deduplicate input bank by ID (rejecting silent ambiguity)
-  const uniqueMap = new Map<string, AssessmentItem>();
-  for (const item of bankItems) {
-    if (!uniqueMap.has(item.id)) {
-      uniqueMap.set(item.id, item);
+  // Validate candidate items and reject conflicting/duplicate item identifiers explicitly
+  const seenMap = new Map<string, AssessmentItem>();
+  for (let idx = 0; idx < bankItems.length; idx += 1) {
+    const parsedCandidate = AssessmentItemSchema.safeParse(bankItems[idx]);
+    if (!parsedCandidate.success) {
+      unmetConstraints.push(
+        `Invalid candidate item at index ${idx}: ${parsedCandidate.error.issues[0]?.message ?? 'schema validation failed'}.`,
+      );
+      continue;
     }
+    const candidate = parsedCandidate.data;
+    if (seenMap.has(candidate.id)) {
+      unmetConstraints.push(
+        `Conflicting duplicate item identifier "${candidate.id}" supplied in blueprint candidate pool.`,
+      );
+      continue;
+    }
+    seenMap.set(candidate.id, structuredClone(candidate));
   }
-  const pool = seededShuffle(Array.from(uniqueMap.values()), seed);
+
+  if (unmetConstraints.length > 0) {
+    return {
+      status: 'invalid-input',
+      satisfied: false,
+      searchBudgetExhausted: false,
+      blueprintId: blueprint.id,
+      selectedItems: [],
+      totalMarks: 0,
+      estimatedMinutes: 0,
+      unmetConstraints,
+      resolutionNotes,
+    };
+  }
+
+  const pool = seededShuffle(Array.from(seenMap.values()), seed);
 
   // Check contradictory internal quota sums up front
   const checkQuotaSum = (name: string, rec: Record<string, number | undefined>) => {
@@ -110,7 +146,9 @@ export function assembleAssessmentFromBlueprint(
 
   if (unmetConstraints.length > 0) {
     return {
+      status: 'impossible',
       satisfied: false,
+      searchBudgetExhausted: false,
       blueprintId: blueprint.id,
       selectedItems: [],
       totalMarks: 0,
@@ -206,11 +244,14 @@ export function assembleAssessmentFromBlueprint(
   };
 
   let searchSteps = 0;
-  const MAX_SEARCH_STEPS = 20_000;
+  let searchBudgetExhausted = false;
 
   const backtrack = (startIndex: number, currentMarks: number, currentDuration: number): boolean => {
     searchSteps += 1;
-    if (searchSteps > MAX_SEARCH_STEPS) return false;
+    if (searchSteps > maxSearchSteps) {
+      searchBudgetExhausted = true;
+      return false;
+    }
 
     const remainingSlots = blueprint.totalItems - selected.length;
     if (remainingSlots === 0) {
@@ -297,12 +338,31 @@ export function assembleAssessmentFromBlueprint(
     const totalMarks = selected.reduce((sum, item) => sum + item.maxMarks, 0);
     const estimatedMinutes = selected.reduce((sum, item) => sum + item.estimatedMinutes, 0);
     return {
+      status: 'satisfied',
       satisfied: true,
+      searchBudgetExhausted: false,
       blueprintId: blueprint.id,
-      selectedItems: selected,
+      selectedItems: selected.map((item) => structuredClone(item)),
       totalMarks,
       estimatedMinutes,
       unmetConstraints: [],
+      resolutionNotes,
+    };
+  }
+
+  if (searchBudgetExhausted) {
+    unmetConstraints.push(
+      `Blueprint search budget (${maxSearchSteps} steps) was exhausted before finding a valid combination; this does not prove no solution exists.`,
+    );
+    return {
+      status: 'search-budget-exhausted',
+      satisfied: false,
+      searchBudgetExhausted: true,
+      blueprintId: blueprint.id,
+      selectedItems: [],
+      totalMarks: 0,
+      estimatedMinutes: 0,
+      unmetConstraints,
       resolutionNotes,
     };
   }
@@ -356,7 +416,9 @@ export function assembleAssessmentFromBlueprint(
   }
 
   return {
+    status: 'impossible',
     satisfied: false,
+    searchBudgetExhausted: false,
     blueprintId: blueprint.id,
     selectedItems: [],
     totalMarks: 0,

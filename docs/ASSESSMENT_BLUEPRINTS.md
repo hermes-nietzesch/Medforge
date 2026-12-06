@@ -16,14 +16,17 @@
 
 ## Fail-Closed Guarantees
 
-1. **Contradictory Blueprints Rejected:** If any quota sum exceeds `totalItems` or contradicts another dimension, assembly returns `satisfied: false` with empty `selectedItems` and explanatory `unmetConstraints`.
-2. **No Silent Substitution:** If the bank contains insufficient items matching a required specialty, topic, type, or objective, `@medforge/assessment` **never** backfills with unrelated items to hit `totalItems`.
-3. **Seeded Determinism:** Supplying `{ seed }` to `assembleAssessmentFromBlueprint(bank, blueprint, { seed })` produces identical item ordering and selection across runs while respecting all constraints.
+1. **Input Validation & Duplicate ID Rejection:** Candidate items are validated upfront via `AssessmentItemSchema`. Conflicting duplicate item IDs across candidate inputs are rejected with `status: 'invalid-input'`, `satisfied: false`, and explanatory `unmetConstraints`.
+2. **Contradictory Blueprints Rejected:** If any quota sum exceeds `totalItems` or contradicts another dimension, assembly returns `status: 'impossible'`, `satisfied: false`, empty `selectedItems`, and explanatory `unmetConstraints`. Note that partial quotas (where a dimension's quota sum is less than `totalItems`) leave the remaining slots unconstrained along that dimension unless another quota binds them.
+3. **Explicit Search Budget Exhaustion vs. Impossibility:** `assembleAssessmentFromBlueprint` supports `maxSearchSteps` and distinguishes proven constraint impossibility (`status: 'impossible'`) from deterministic search-budget exhaustion (`status: 'search-budget-exhausted'`, `searchBudgetExhausted: true`).
+4. **No Silent Substitution:** If the bank contains insufficient items matching a required specialty, topic, type, or objective, `@medforge/assessment` **never** backfills with unrelated items to hit `totalItems`.
+5. **Seeded Determinism & Immutability:** Supplying `{ seed }` produces identical item ordering and selection across runs while returning deep-cloned items so caller mutations cannot corrupt the bank.
 
 ## Question Bank Operations
 
 [`InMemoryQuestionBank`](../packages/assessment/src/questionBank.ts) provides:
-- `addItems` / `getItem` / `listItems`: validates every entry via `AssessmentItemSchema` and rejects duplicate item IDs.
+- `addItems` / `updateItemMetadata` / `getItem` / `listItems`: validates every entry via `AssessmentItemSchema`, rejects duplicate item IDs, and deep-clones items on both insert/update and read (`structuredClone`) so external mutations never corrupt bank state.
+- `getItemVerificationStatus(itemId)`: explicitly distinguishes schema-valid stored items from source-evidence-verified items (`schemaValid`, `evidenceVerified`).
 - `detectDuplicates()`: identifies normalized stem/prompt collisions across different IDs without silently deleting or merging items.
-- `filterItems` / `selectSeeded`: deterministic filtering by specialty, topic, itemType, intendedDifficulty, cognitiveLevel, and objectiveIds.
+- `filterItems` / `selectSeeded`: deterministic filtering by specialty, topic, itemType, intendedDifficulty, cognitiveLevel, and objectiveIds (returning deep-cloned copies).
 - `importJson` / `exportJson`: strict schema-validated versioned `QuestionBankSchema` (`1.0.0`) round-tripping.

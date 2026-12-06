@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Merged Sprint 2 (`feat/medical-knowledge-engine`) into `main` (`2bdde66`).
+- **Sprint 3 Security, Scoring & Assessment Integrity Closeout:**
+  - Enforced genuine author/learner/examiner privilege separation: removed `examinerAccessToken` from attempt creation responses, required server-configured `ASSESSMENT_EXAMINER_TOKEN` (failing closed with `403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED` when unset), and restricted `/evaluate` and `?view=examiner` strictly to `X-Examiner-Token`.
+  - Implemented end-to-end administered answer-key isolation via `InMemoryAssessmentDraftStore` (`POST /api/v1/assessment/drafts`, default `mode: 'administered'` on `/api/v1/assessment/generate`, rejecting client-supplied items on administered `/api/v1/assessment/attempts`, omitting OSCE `checklistPreview` in administered mode) alongside explicit `mode: 'authoring'` disclosure.
+  - Added centralized `projectAttemptResults` release policy separating `releaseCorrectnessOnSubmit`, `releaseExplanationsOnSubmit`, and `examinerNote` vs `learnerFeedbackNote`.
+  - Hardened OSCE scoring consistency (outcome-to-score validation, mandatory global ratings, linear formula check with opt-in `allowAuthorizedScoreOverride`, colliding checklist/global ID rejection) and atomic manual evaluation (duplicate `itemId` rejection, required `revision.reason` to overwrite finalized/existing evaluations).
+  - Hardened assessment analytics (submitted/evaluated-only default, duplicate attempt ID rejection, score recomputation, `${itemId}::${criterionId}` rubric namespacing, OSCE global rating weights in denominators, cohort MCQ version consistency).
+  - Hardened offline generation (distinct `conceptId` distractors, `source-extracted` preference, specialty mismatch rejection, partial fulfillment metadata), question-bank deep-clone mutation safety, blueprint duplicate-ID rejection and `maxSearchSteps` budget exhaustion reporting, and schema/evidence validation (`declaredEvidenceMatchesVerified`, `evidenceVerified: false` without source context, unique option labels & normalized texts).
+  - Hardened `@medforge/web` `AssessmentPanel` / `assessmentClient` with Administered vs Authoring mode toggle, runtime Zod validation of all API responses, stale-draft reset on document swap, duplicate-submit guard, and cancel/unmount guards.
+  - Expanded `runSyntheticAssessmentQualityBenchmark` from 14 to **31** synthetic verification cases (`31/31` passing).
 - Expanded Vite bundler guards, `boundaries.test.ts` (10 workspaces + 22 examples), `ci.yml` bundle scan, and root scripts (`0.5.0-dev`).
 
 ## [0.4.0-dev] — Sprint 2: Source-Grounded Medical Knowledge Engine (Merged to `main` at `2bdde66`)

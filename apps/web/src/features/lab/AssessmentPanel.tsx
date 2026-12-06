@@ -11,6 +11,7 @@ import {
   CognitiveLevel,
   DocumentChunk,
   KnowledgeObject,
+  LearnerVisibleAssessmentItem,
   SourceDocument,
 } from '@medforge/schemas';
 import {
@@ -18,6 +19,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Loader2,
+  Lock,
   Play,
   ShieldAlert,
   Sparkles,
@@ -25,8 +27,9 @@ import {
 } from 'lucide-react';
 import {
   AssessmentAttemptResultsResponse,
-  createAssessmentAttemptApi,
-  generateAssessmentItemsApi,
+  createAdministeredAttemptApi,
+  generateAdministeredDraftApi,
+  generateAuthoringDraftApi,
   ServerLearnerAttemptSnapshot,
   submitAssessmentAttemptApi,
 } from './assessmentClient';
@@ -57,6 +60,7 @@ export const AssessmentPanel = ({
   isIngesting,
   onIngestSyntheticSample,
 }: AssessmentPanelProps) => {
+  const [workflowMode, setWorkflowMode] = useState<'administered' | 'authoring'>('administered');
   const [specialty, setSpecialty] = useState(activeDocument?.metadata.specialty || 'Surgery');
   const [topicId, setTopicId] = useState('topic-cholecystitis');
   const [itemType, setItemType] = useState<'mcq' | 'seq' | 'osce'>('mcq');
@@ -65,7 +69,16 @@ export const AssessmentPanel = ({
   const [cognitiveLevel, setCognitiveLevel] = useState<CognitiveLevel>('understand');
   const [count, setCount] = useState(2);
 
-  const [generatedItems, setGeneratedItems] = useState<AssessmentItem[]>([]);
+  // Administered mode holds ONLY opaque server draft references + stripped learner previews (zero answer keys)
+  const [serverDraftRef, setServerDraftRef] = useState<{
+    draftId: string;
+    draftAccessToken: string;
+    learnerPreviewItems: LearnerVisibleAssessmentItem[];
+  } | null>(null);
+  // Authoring/self-study mode holds complete draft items strictly when explicitly selected
+  const [authoringItems, setAuthoringItems] = useState<AssessmentItem[]>([]);
+  const [authoringDisclosure, setAuthoringDisclosure] = useState<string | null>(null);
+
   const [generationStatusMsg, setGenerationStatusMsg] = useState<string | null>(null);
   const [attemptSnapshot, setAttemptSnapshot] = useState<ServerLearnerAttemptSnapshot | null>(null);
   const [learnerToken, setLearnerToken] = useState<string | null>(null);
@@ -73,6 +86,7 @@ export const AssessmentPanel = ({
   const [seqDrafts, setSeqDrafts] = useState<Record<string, string>>({});
   const [osceDrafts, setOsceDrafts] = useState<Record<string, string>>({});
   const [results, setResults] = useState<AssessmentAttemptResultsResponse | null>(null);
+  const [isSubmittingAttempt, setIsSubmittingAttempt] = useState(false);
 
   const [isBusy, setIsBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string>('');
@@ -81,11 +95,29 @@ export const AssessmentPanel = ({
   const activeRequestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Reset stale drafts, attempts, and in-flight requests whenever the source document changes
   useEffect(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    activeRequestIdRef.current += 1;
+    setIsBusy(false);
+    setBusyLabel('');
+    setIsSubmittingAttempt(false);
+    setServerDraftRef(null);
+    setAuthoringItems([]);
+    setAuthoringDisclosure(null);
+    setAttemptSnapshot(null);
+    setLearnerToken(null);
+    setResults(null);
+    setSelectedMcqOptions({});
+    setSeqDrafts({});
+    setOsceDrafts({});
+    setGenerationStatusMsg(null);
+    setErrorMsg(null);
     if (activeDocument?.metadata.specialty) {
       setSpecialty(activeDocument.metadata.specialty);
     }
-  }, [activeDocument?.metadata.specialty]);
+  }, [activeDocument?.id, activeDocument?.contentHash, activeDocument?.metadata.specialty]);
 
   useEffect(() => {
     return () => {
@@ -113,7 +145,22 @@ export const AssessmentPanel = ({
     activeRequestIdRef.current += 1;
     setIsBusy(false);
     setBusyLabel('');
+    setIsSubmittingAttempt(false);
     setGenerationStatusMsg('In-flight assessment request cancelled.');
+  };
+
+  const handleSwitchWorkflowMode = (nextMode: 'administered' | 'authoring') => {
+    if (nextMode === workflowMode) return;
+    handleCancelOperation();
+    setWorkflowMode(nextMode);
+    setServerDraftRef(null);
+    setAuthoringItems([]);
+    setAuthoringDisclosure(null);
+    setAttemptSnapshot(null);
+    setLearnerToken(null);
+    setResults(null);
+    setGenerationStatusMsg(null);
+    setErrorMsg(null);
   };
 
   const handleGenerateMockDrafts = async () => {
@@ -122,41 +169,76 @@ export const AssessmentPanel = ({
       return;
     }
 
-    const {requestId, signal} = beginCancellableRequest('Generating simulated draft items...');
+    const {requestId, signal} = beginCancellableRequest(
+      workflowMode === 'administered'
+        ? 'Generating server-isolated draft...'
+        : 'Generating authoring self-study draft...',
+    );
+
+    const reqPayload = {
+      document: activeDocument,
+      chunks,
+      knowledgeObjects: knowledgeObject ? [knowledgeObject] : undefined,
+      request: {
+        itemType,
+        count,
+        specialty: specialty.trim() || 'General Medicine',
+        topicId: topicId.trim() || 'general-topic',
+        intendedDifficulty,
+        cognitiveLevel,
+        seed: `studio-${itemType}-${count}`,
+        providerId: 'mock',
+      },
+    };
+
     try {
-      const result = await generateAssessmentItemsApi(
-        {
-          document: activeDocument,
-          chunks,
-          knowledgeObjects: knowledgeObject ? [knowledgeObject] : undefined,
-          request: {
-            itemType,
-            count,
-            specialty: specialty.trim() || 'General Medicine',
-            topicId: topicId.trim() || 'general-topic',
-            intendedDifficulty,
-            cognitiveLevel,
-            seed: `studio-${itemType}-${count}`,
-            providerId: 'mock',
-          },
-        },
-        signal,
-      );
+      if (workflowMode === 'administered') {
+        const result = await generateAdministeredDraftApi(reqPayload, signal);
+        if (activeRequestIdRef.current !== requestId) return;
 
-      if (activeRequestIdRef.current !== requestId) {
-        return;
+        setAuthoringItems([]);
+        setAuthoringDisclosure(null);
+        setAttemptSnapshot(null);
+        setLearnerToken(null);
+        setResults(null);
+        setSelectedMcqOptions({});
+        setSeqDrafts({});
+        setOsceDrafts({});
+
+        if (result.status !== 'ok' || !result.draftId || !result.draftAccessToken) {
+          setServerDraftRef(null);
+          setGenerationStatusMsg(
+            `${result.code}: ${result.message} (Fulfillment: ${result.fulfillmentStatus ?? 'insufficient'})`,
+          );
+          return;
+        }
+
+        setServerDraftRef({
+          draftId: result.draftId,
+          draftAccessToken: result.draftAccessToken,
+          learnerPreviewItems: result.learnerPreviewItems,
+        });
+        const fulfillmentNote =
+          result.fulfillmentStatus === 'partial'
+            ? ` Partial fulfillment (${result.learnerPreviewItems.length}/${count}).`
+            : '';
+        setGenerationStatusMsg(
+          `${result.message}${fulfillmentNote} Answer keys retained strictly server-side (Medically Reviewed: No; Clinically Validated: No).`,
+        );
+      } else {
+        const result = await generateAuthoringDraftApi(reqPayload, signal);
+        if (activeRequestIdRef.current !== requestId) return;
+
+        setServerDraftRef(null);
+        setAttemptSnapshot(null);
+        setLearnerToken(null);
+        setResults(null);
+        setAuthoringItems(result.items);
+        setAuthoringDisclosure(result.securityDisclosure);
+        setGenerationStatusMsg(
+          `${result.message} (${result.simulated ? 'Mock / Simulated Output' : 'Server Output'}; Medically Reviewed: No; Clinically Validated: No)`,
+        );
       }
-
-      setGeneratedItems(result.items);
-      setAttemptSnapshot(null);
-      setLearnerToken(null);
-      setResults(null);
-      setSelectedMcqOptions({});
-      setSeqDrafts({});
-      setOsceDrafts({});
-      setGenerationStatusMsg(
-        `${result.message} (${result.simulated ? 'Mock / Simulated Output' : 'Server Output'}; Medically Reviewed: No; Clinically Validated: No)`,
-      );
     } catch (err) {
       if (activeRequestIdRef.current === requestId) {
         setErrorMsg(getApiErrorMessage(err));
@@ -171,17 +253,19 @@ export const AssessmentPanel = ({
   };
 
   const handleStartServerAttempt = async () => {
-    if (generatedItems.length === 0) {
+    if (!serverDraftRef) {
       return;
     }
 
-    const {requestId, signal} = beginCancellableRequest('Creating server-isolated attempt...');
+    const {requestId, signal} = beginCancellableRequest('Starting server-administered attempt...');
     try {
-      const created = await createAssessmentAttemptApi(
+      const created = await createAdministeredAttemptApi(
         {
-          title: `${specialty || 'Medical'} ${itemType.toUpperCase()} Practice Session`,
-          items: generatedItems,
+          draftId: serverDraftRef.draftId,
+          draftAccessToken: serverDraftRef.draftAccessToken,
+          title: `${specialty || 'Medical'} ${itemType.toUpperCase()} Administered Session`,
           releaseExplanationsOnSubmit: true,
+          releaseCorrectnessOnSubmit: true,
         },
         signal,
       );
@@ -197,7 +281,7 @@ export const AssessmentPanel = ({
       setSeqDrafts({});
       setOsceDrafts({});
       setGenerationStatusMsg(
-        `Server-administered attempt "${created.attemptId}" started. Answer keys remain isolated on the server until submission.`,
+        `Server-administered attempt "${created.attemptId}" started from server draft "${serverDraftRef.draftId}". Answer keys never enter browser state prior to submission.`,
       );
     } catch (err) {
       if (activeRequestIdRef.current === requestId) {
@@ -213,7 +297,7 @@ export const AssessmentPanel = ({
   };
 
   const handleSubmitAttempt = async () => {
-    if (!attemptSnapshot || !learnerToken) {
+    if (!attemptSnapshot || !learnerToken || isSubmittingAttempt || results) {
       return;
     }
 
@@ -247,6 +331,7 @@ export const AssessmentPanel = ({
       }
     }
 
+    setIsSubmittingAttempt(true);
     const {requestId, signal} = beginCancellableRequest('Submitting responses to server...');
     try {
       const submittedResults = await submitAssessmentAttemptApi(
@@ -263,7 +348,7 @@ export const AssessmentPanel = ({
       setResults(submittedResults);
       setAttemptSnapshot((prev) => (prev ? {...prev, status: submittedResults.status} : null));
       setGenerationStatusMsg(
-        `Attempt submitted (${submittedResults.score.gradingStatus}). Explanations released cleanly post-submission.`,
+        `Attempt submitted (${submittedResults.score.gradingStatus}). Explanations released according to server policy.`,
       );
     } catch (err) {
       if (activeRequestIdRef.current === requestId) {
@@ -274,6 +359,7 @@ export const AssessmentPanel = ({
         abortControllerRef.current = null;
         setIsBusy(false);
         setBusyLabel('');
+        setIsSubmittingAttempt(false);
       }
     }
   };
@@ -288,16 +374,15 @@ export const AssessmentPanel = ({
         <ShieldAlert size={20} className="text-amber-300 shrink-0 mt-0.5" />
         <div className="text-xs text-on-surface-variant leading-relaxed space-y-1">
           <p>
-            <span className="font-bold text-amber-200">Educational Drafts Only:</span> Generated
-            MCQs, SEQs, and OSCE stations remain marked{' '}
-            <strong className="text-white">Not Medically Reviewed</strong> and{' '}
-            <strong className="text-white">Not Clinically Validated</strong>.
+            <span className="font-bold text-amber-200">Educational Prototype Boundary:</span>{' '}
+            Generated items remain <strong className="text-white">Not Medically Reviewed</strong>{' '}
+            and <strong className="text-white">Not Clinically Validated</strong>. Not intended for
+            high-stakes examinations or clinical care.
           </p>
           <p>
-            Difficulty selectors indicate{' '}
+            Difficulty labels indicate{' '}
             <strong className="text-white">author-intended difficulty</strong> only (not
-            psychometrically calibrated item response difficulty). Browser sessions default to the
-            simulated mock provider and isolate answer keys on the server.
+            psychometrically calibrated). Examiner credentials never enter browser storage.
           </p>
         </div>
       </div>
@@ -320,17 +405,60 @@ export const AssessmentPanel = ({
               )}
             </p>
           </div>
-          {!activeDocument && (
-            <button
-              type="button"
-              onClick={() => void onIngestSyntheticSample()}
-              disabled={isIngesting || isBusy}
-              className="px-4 py-2 rounded-full bg-surface-container-high text-xs font-semibold text-primary border border-primary/30 hover:bg-surface-container-highest disabled:opacity-50"
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Assessment workflow mode"
+              className="inline-flex rounded-full bg-surface-container-high p-1 border border-white/10"
             >
-              Load Sample Source Document
-            </button>
-          )}
+              <button
+                type="button"
+                aria-pressed={workflowMode === 'administered'}
+                onClick={() => handleSwitchWorkflowMode('administered')}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                  workflowMode === 'administered'
+                    ? 'bg-primary text-on-primary'
+                    : 'text-on-surface-variant hover:text-white'
+                }`}
+              >
+                Administered Learner Mode
+              </button>
+              <button
+                type="button"
+                aria-pressed={workflowMode === 'authoring'}
+                onClick={() => handleSwitchWorkflowMode('authoring')}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                  workflowMode === 'authoring'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-on-surface-variant hover:text-white'
+                }`}
+              >
+                Authoring / Self-Study
+              </button>
+            </div>
+            {!activeDocument && (
+              <button
+                type="button"
+                onClick={() => void onIngestSyntheticSample()}
+                disabled={isIngesting || isBusy}
+                className="px-4 py-2 rounded-full bg-surface-container-high text-xs font-semibold text-primary border border-primary/30 hover:bg-surface-container-highest disabled:opacity-50"
+              >
+                Load Sample Source Document
+              </button>
+            )}
+          </div>
         </div>
+
+        {workflowMode === 'authoring' && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-amber-500/15 border border-amber-400/30 px-4 py-2.5 text-xs text-amber-200"
+          >
+            <strong>Authoring / Self-Study Mode:</strong> Returns complete draft items including
+            answer keys and explanations for educator inspection. This is{' '}
+            <strong>not a secure examination workflow</strong>.
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
           <label className="flex flex-col gap-1 text-xs text-on-surface-variant">
@@ -424,7 +552,7 @@ export const AssessmentPanel = ({
             <span>Generate Mock Draft Items</span>
           </button>
 
-          {generatedItems.length > 0 && !attemptSnapshot && (
+          {workflowMode === 'administered' && serverDraftRef && !attemptSnapshot && (
             <button
               type="button"
               onClick={() => void handleStartServerAttempt()}
@@ -432,7 +560,9 @@ export const AssessmentPanel = ({
               className="px-5 py-2.5 rounded-full bg-secondary-container text-white text-xs font-bold disabled:opacity-40 flex items-center gap-2"
             >
               <Play size={14} />
-              <span>Start Server-Administered Attempt ({generatedItems.length})</span>
+              <span>
+                Start Server-Administered Attempt ({serverDraftRef.learnerPreviewItems.length})
+              </span>
             </button>
           )}
 
@@ -468,6 +598,59 @@ export const AssessmentPanel = ({
         </div>
       )}
 
+      {workflowMode === 'authoring' && authoringItems.length > 0 && (
+        <div
+          data-testid="authoring-draft-preview"
+          className="bg-surface-container-low/80 rounded-3xl border border-amber-400/25 p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-lg font-bold text-white">
+              Authoring Self-Study Drafts ({authoringItems.length})
+            </h3>
+            <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-200 text-[11px] font-bold">
+              Not a Secure Examination Workflow
+            </span>
+          </div>
+          {authoringDisclosure && (
+            <p className="text-xs text-amber-200/90">{authoringDisclosure}</p>
+          )}
+          <div className="space-y-3">
+            {authoringItems.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-2xl bg-black/25 border border-white/10 p-4 text-xs space-y-1.5"
+              >
+                <div className="font-bold text-primary">
+                  {item.id} • {item.itemType.toUpperCase()} • Review: {item.reviewStatus}
+                </div>
+                {item.itemType === 'mcq' && (
+                  <>
+                    <p className="text-white font-semibold">{item.stem}</p>
+                    <p className="text-on-surface-variant">
+                      Key: <strong>{item.correctOptionId}</strong> — {item.correctExplanation}
+                    </p>
+                  </>
+                )}
+                {item.itemType === 'seq' && (
+                  <>
+                    <p className="text-white font-semibold">{item.prompt}</p>
+                    <p className="text-on-surface-variant">Outline: {item.expectedAnswerOutline}</p>
+                  </>
+                )}
+                {item.itemType === 'osce' && (
+                  <>
+                    <p className="text-white font-semibold">{item.title}</p>
+                    <p className="text-on-surface-variant">
+                      Examiner Notes: {item.examinerInstructions}
+                    </p>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {attemptSnapshot && !results && (
         <div
           data-testid="assessment-attempt-runner"
@@ -480,8 +663,9 @@ export const AssessmentPanel = ({
                 Attempt ID: <code>{attemptSnapshot.id}</code> • Status: {attemptSnapshot.status}
               </p>
             </div>
-            <span className="px-3 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold">
-              Answer Keys Isolated Server-Side
+            <span className="px-3 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold flex items-center gap-1.5">
+              <Lock size={12} />
+              <span>Answer Keys Isolated Server-Side</span>
             </span>
           </div>
 
@@ -569,10 +753,10 @@ export const AssessmentPanel = ({
           <button
             type="button"
             onClick={() => void handleSubmitAttempt()}
-            disabled={isBusy}
+            disabled={isBusy || isSubmittingAttempt}
             className="px-6 py-2.5 rounded-full bg-primary text-on-primary text-xs font-bold disabled:opacity-40"
           >
-            Submit Attempt for Server Scoring
+            {isSubmittingAttempt ? 'Submitting...' : 'Submit Attempt for Server Scoring'}
           </button>
         </div>
       )}

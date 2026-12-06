@@ -5,11 +5,12 @@ MedForge enforces strict boundaries around Multiple-Choice Question (MCQ) constr
 ## Deterministic Offline MCQ Generation
 
 [`generateAssessmentItemsOffline`](../packages/assessment/src/generation.ts) operates purely locally with zero AI calls:
-1. Verifies document and chunk provenance upfront via `assertSourceIntegrity`.
+1. Verifies document and chunk provenance upfront via `assertSourceIntegrity` and rejects requested `specialty` values that contradict declared source document specialties (`SPECIALTY_MISMATCH`).
 2. Validates supplied `KnowledgeObject` instances via `validateKnowledgeObject`.
-3. Requires **at least 3 distinct verified source claims** across unique concepts before generating MCQs, so distractors come exclusively from verified contrasting statements inside the ingested document rather than fabricated clinical statements.
-4. Returns `status: 'insufficient_source_material'` (`code: 'INSUFFICIENT_SOURCE_CONCEPTS'`) if fewer than 3 distinct verified claims exist.
-5. Shuffles options reproducibly with `seed` and attaches verbatim `EvidenceReference` spans and page ranges.
+3. Prefers `source-extracted` claims over `ai-generated` claims (excluding `ai-generated` claims unless `allowAiGeneratedClaims: true` is explicitly opted into).
+4. Deduplicates MCQ candidates by `conceptId` (falling back to chunk ID) and requires **at least 3 distinct verified concepts** before generating MCQs, so statements from the same concept cannot act as distractors for one another.
+5. Preserves distractor `EvidenceReference` entries alongside the correct option's evidence, reports explicit partial fulfillment (`requestedCount`, `generatedCount`, `fulfillmentStatus: 'complete' | 'partial' | 'insufficient'`), and returns `status: 'insufficient_source_material'` (`code: 'INSUFFICIENT_SOURCE_CONCEPTS'`) if fewer than 3 distinct verified concepts exist.
+6. Shuffles options reproducibly with `seed` and attaches verbatim `EvidenceReference` spans and page ranges.
 
 ## Optional Server-Side AI Drafting
 
@@ -26,7 +27,7 @@ MedForge enforces strict boundaries around Multiple-Choice Question (MCQ) constr
 
 | Check Type | Examples | Effect |
 | --- | --- | --- |
-| Structural (`error`) | Invalid Zod schema, duplicate option IDs, missing `correctOptionId`, fabricated/mismatched `EvidenceReference`, missing required verified evidence | Sets `valid: false` |
+| Structural (`error`) | Invalid Zod schema, duplicate option IDs, duplicate option labels, duplicate normalized option text, invalid `distractorExplanations` keys, missing `correctOptionId`, fabricated/mismatched `EvidenceReference` (at item, rubric criterion, or OSCE checklist level), declared-vs-verified evidence status mismatch (`DECLARED_EVIDENCE_STATUS_MISMATCH`), missing required verified evidence | Sets `valid: false` |
 | Heuristic Quality (`warning`) | `"all of the above"` / `"none of the above"` option phrasing, excessive option length disparity, stem-to-correct-option lexical leakage | Increments `heuristicWarningCount`; educator decides acceptance |
 
-Every validation result explicitly sets `medicallyValidated: false` and `clinicallyValidated: false`.
+When no source documents/chunks are supplied to `validateAssessmentItem`, `evidenceVerified` is strictly `false` regardless of the item's declared `evidenceVerificationStatus`. Every validation result explicitly sets `medicallyValidated: false` and `clinicallyValidated: false`.

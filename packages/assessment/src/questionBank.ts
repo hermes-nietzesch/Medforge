@@ -62,18 +62,19 @@ export class InMemoryQuestionBank {
   }
 
   addItem(rawItem: AssessmentItem): AssessmentItem {
-    const validation = validateAssessmentItem(rawItem);
+    const clonedInput = structuredClone(rawItem);
+    const validation = validateAssessmentItem(clonedInput);
     if (!validation.valid) {
       throw new Error(
         `Cannot add invalid assessment item: ${validation.findings.map((f) => f.message).join('; ')}`,
       );
     }
-    const item = AssessmentItemSchema.parse(rawItem);
+    const item = AssessmentItemSchema.parse(clonedInput);
     if (this.itemsById.has(item.id)) {
       throw new Error(`Question bank already contains an item with id "${item.id}".`);
     }
-    this.itemsById.set(item.id, item);
-    return item;
+    this.itemsById.set(item.id, structuredClone(item));
+    return structuredClone(item);
   }
 
   updateItemMetadata(
@@ -90,8 +91,8 @@ export class InMemoryQuestionBank {
     if (!existing) {
       throw new Error(`Item "${itemId}" not found in question bank.`);
     }
-    const updated = AssessmentItemSchema.parse({
-      ...existing,
+    const candidate = {
+      ...structuredClone(existing),
       ...(patch.specialty !== undefined ? {specialty: patch.specialty} : {}),
       ...(patch.topicId !== undefined ? {topicId: patch.topicId} : {}),
       ...(patch.intendedDifficulty !== undefined
@@ -99,9 +100,16 @@ export class InMemoryQuestionBank {
         : {}),
       ...(patch.cognitiveLevel !== undefined ? {cognitiveLevel: patch.cognitiveLevel} : {}),
       ...(patch.reviewStatus !== undefined ? {reviewStatus: patch.reviewStatus} : {}),
-    });
-    this.itemsById.set(itemId, updated);
-    return updated;
+    };
+    const validation = validateAssessmentItem(candidate);
+    if (!validation.valid) {
+      throw new Error(
+        `Metadata update produced invalid assessment item "${itemId}": ${validation.findings.map((f) => f.message).join('; ')}`,
+      );
+    }
+    const updated = AssessmentItemSchema.parse(candidate);
+    this.itemsById.set(itemId, structuredClone(updated));
+    return structuredClone(updated);
   }
 
   removeItem(itemId: string): boolean {
@@ -109,11 +117,36 @@ export class InMemoryQuestionBank {
   }
 
   getItem(itemId: string): AssessmentItem | undefined {
-    return this.itemsById.get(itemId);
+    const stored = this.itemsById.get(itemId);
+    return stored ? structuredClone(stored) : undefined;
+  }
+
+  /**
+   * Explicitly distinguishes schema validity from source-context evidence verification
+   * when the bank does not hold the original SourceDocument/DocumentChunk corpus.
+   */
+  getItemVerificationStatus(itemId: string): {
+    itemId: string;
+    schemaValid: boolean;
+    evidenceVerifiedInBank: false;
+    declaredEvidenceStatus: EvidenceVerificationStatus;
+    note: string;
+  } {
+    const stored = this.itemsById.get(itemId);
+    if (!stored) {
+      throw new Error(`Item "${itemId}" not found in question bank.`);
+    }
+    return {
+      itemId: stored.id,
+      schemaValid: true,
+      evidenceVerifiedInBank: false,
+      declaredEvidenceStatus: stored.evidenceVerificationStatus,
+      note: 'InMemoryQuestionBank verifies runtime schema validity only; verifying verbatim excerpts requires validating against SourceDocument and DocumentChunk context.',
+    };
   }
 
   listItems(): AssessmentItem[] {
-    return Array.from(this.itemsById.values());
+    return Array.from(this.itemsById.values(), (item) => structuredClone(item));
   }
 
   filterItems(filter: QuestionBankFilter = {}): AssessmentItem[] {
@@ -138,7 +171,9 @@ export class InMemoryQuestionBank {
 
   selectSeeded(filter: QuestionBankFilter, count: number, seed: string): AssessmentItem[] {
     const matches = this.filterItems(filter);
-    return seededShuffle(matches, seed).slice(0, Math.max(0, count));
+    return seededShuffle(matches, seed)
+      .slice(0, Math.max(0, count))
+      .map((item) => structuredClone(item));
   }
 
   /**

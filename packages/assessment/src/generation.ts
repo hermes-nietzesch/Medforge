@@ -52,6 +52,7 @@ export interface OfflineAssessmentGenerationInput {
   cognitiveLevel?: CognitiveLevel;
   count?: number;
   seed?: string;
+  allowAiGeneratedClaims?: boolean;
 }
 
 /**
@@ -79,13 +80,6 @@ export function generateAssessmentItemsOffline(
     }
   }
 
-  const verifiedClaims = knowledgeObjects.flatMap((ko) =>
-    ko.claims.filter(
-      (c) =>
-        c.evidenceVerificationStatus === 'verified-excerpt' && c.evidenceReferences.length > 0,
-    ),
-  );
-
   const count = Math.max(1, Math.min(20, input.count ?? 1));
   const seed = input.seed ?? 'offline-seed';
   const intendedDifficulty = input.intendedDifficulty ?? 'foundational';
@@ -94,32 +88,84 @@ export function generateAssessmentItemsOffline(
   const validations: AssessmentValidationResult[] = [];
   const warnings: string[] = [
     'Deterministic offline generation requires human educator review before use (medicallyReviewed=false, clinicallyValidated=false).',
+    'Intended difficulty and cognitive level labels are author-intended metadata only and are not psychometrically calibrated.',
   ];
 
+  // Validate requested specialty against declared source document specialties
+  const declaredDocSpecialties = input.documents
+    .map((d) => d.metadata.specialty?.trim())
+    .filter((s): s is string => Boolean(s));
+  if (declaredDocSpecialties.length > 0) {
+    const reqSpecLower = input.specialty.trim().toLowerCase();
+    const matchesAnyDoc = declaredDocSpecialties.some((s) => s.toLowerCase() === reqSpecLower);
+    if (!matchesAnyDoc) {
+      return AssessmentGenerationResultSchema.parse({
+        status: 'insufficient_source_material',
+        code: 'SPECIALTY_MISMATCH',
+        message: `Requested specialty "${input.specialty}" does not match declared source document specialty (${declaredDocSpecialties.join(', ')}); refusing to mislabel unrelated content.`,
+        requestedCount: count,
+        generatedCount: 0,
+        fulfillmentStatus: 'insufficient',
+        simulated: false,
+        items: [],
+        validations: [],
+        warnings,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+      });
+    }
+  }
+
+  // Prefer exact source-extracted claims; exclude AI-generated claims unless explicitly opted in
+  const allVerifiedClaims = knowledgeObjects.flatMap((ko) =>
+    ko.claims.filter(
+      (c) =>
+        c.evidenceVerificationStatus === 'verified-excerpt' && c.evidenceReferences.length > 0,
+    ),
+  );
+  const sourceExtractedClaims = allVerifiedClaims.filter(
+    (c) => c.contentOrigin === 'source-extracted' || c.contentOrigin === 'deterministic-derived',
+  );
+  const aiDerivedClaims = allVerifiedClaims.filter((c) => c.contentOrigin === 'ai-generated');
+  if (aiDerivedClaims.length > 0 && !input.allowAiGeneratedClaims) {
+    warnings.push(
+      `Excluded ${aiDerivedClaims.length} AI-generated claim(s) from deterministic offline recall generation; only exact source-extracted claims are used by default.`,
+    );
+  }
+  const verifiedClaims =
+    sourceExtractedClaims.length > 0 || !input.allowAiGeneratedClaims
+      ? sourceExtractedClaims
+      : allVerifiedClaims;
+
   if (input.itemType === 'mcq') {
-    // Only generate MCQs when verified claims span at least 3 distinct concepts/assertions
-    // so distractors come directly from verified distinct source statements rather than fabricated guesses.
-    const distinctCandidates = new Map<string, (typeof verifiedClaims)[number]>();
+    // Establish genuinely distinct concept candidates (never allowing multiple statements
+    // about the same conceptId to act as distractors for one another).
+    const distinctByConcept = new Map<string, (typeof verifiedClaims)[number]>();
     for (const claim of verifiedClaims) {
-      const key = `${claim.conceptId ?? claim.id}:${claim.claimText.toLowerCase()}`;
-      if (!distinctCandidates.has(key)) {
-        distinctCandidates.set(key, claim);
+      const conceptKey = claim.conceptId
+        ? `concept:${claim.conceptId}`
+        : `chunk:${claim.evidenceReferences[0]!.chunkId}`;
+      if (!distinctByConcept.has(conceptKey)) {
+        distinctByConcept.set(conceptKey, claim);
       }
     }
 
-    const candidates = Array.from(distinctCandidates.values());
+    const candidates = Array.from(distinctByConcept.values());
     if (candidates.length < 3) {
       return AssessmentGenerationResultSchema.parse({
         status: 'insufficient_source_material',
         code: 'INSUFFICIENT_SOURCE_CONCEPTS',
         message:
-          'Offline MCQ generation requires at least 3 verified source-extracted claims across distinct concepts so distractors are not fabricated.',
+          'Offline MCQ generation requires at least 3 verified source-extracted claims across genuinely distinct concepts so distractors are not fabricated or drawn from the same concept.',
+        requestedCount: count,
+        generatedCount: 0,
+        fulfillmentStatus: 'insufficient',
         simulated: false,
         items: [],
         validations: [],
         warnings: [
           ...warnings,
-          'Supply at least 3 distinct verified claims from ingested KnowledgeObjects to build grounded distractors.',
+          'Supply at least 3 distinct concept-backed source-extracted claims from ingested KnowledgeObjects.',
         ],
         medicallyReviewed: false,
         clinicallyValidated: false,
@@ -135,24 +181,48 @@ export function generateAssessmentItemsOffline(
       ).slice(0, 3);
 
       const ref = target.evidenceReferences[0];
-      const doc = docById.get(ref.documentId);
-      const pageFields =
-        doc && ref.span.coordinateSystem === 'utf16-document-normalized'
-          ? buildEvidencePageFields(
-              resolveSpanPageRange(doc.pages, ref.span.startOffset, ref.span.endOffset) ?? {
-                pageStart: 1,
-                pageEnd: 1,
-              },
-            )
-          : {};
+      const buildGroundedRef = (r: typeof ref) => {
+        const doc = docById.get(r.documentId);
+        const pageFields =
+          doc && r.span.coordinateSystem === 'utf16-document-normalized'
+            ? buildEvidencePageFields(
+                resolveSpanPageRange(doc.pages, r.span.startOffset, r.span.endOffset) ?? {
+                  pageStart: 1,
+                  pageEnd: 1,
+                },
+              )
+            : {};
+        return {...r, ...pageFields};
+      };
+
+      const itemEvidenceRefs = [
+        buildGroundedRef(ref),
+        ...distractors
+          .map((d) => d.evidenceReferences[0])
+          .filter((r): r is typeof ref => Boolean(r))
+          .map((r) => buildGroundedRef(r)),
+      ].filter(
+        (r, i, arr) =>
+          arr.findIndex(
+            (x) =>
+              x.documentId === r.documentId &&
+              x.chunkId === r.chunkId &&
+              x.span.startOffset === r.span.startOffset &&
+              x.span.endOffset === r.span.endOffset,
+          ) === i,
+      );
 
       const allRawOptions = seededShuffle(
         [
-          {key: 'target', text: target.claimText, explanation: `Verified excerpt matches source statement: "${ref.excerpt}".`},
+          {
+            key: 'target',
+            text: target.claimText,
+            explanation: `Verified excerpt matches source statement: "${ref.excerpt}".`,
+          },
           ...distractors.map((d, dIdx) => ({
             key: `dist-${dIdx}`,
             text: d.claimText,
-            explanation: `This verified statement pertains to a different concept/context ("${d.evidenceReferences[0]?.excerpt ?? d.claimText}") rather than the target prompt.`,
+            explanation: `Contrasting verified statement from a distinct source concept ("${d.evidenceReferences[0]?.excerpt ?? d.claimText}"). Educator review is required to confirm single-best-answer exclusivity.`,
           })),
         ],
         `${seed}:optorder:${idx}`,
@@ -186,7 +256,7 @@ export function generateAssessmentItemsOffline(
         cognitiveLevel,
         maxMarks: 1,
         estimatedMinutes: 1.5,
-        evidenceReferences: [{...ref, ...pageFields}],
+        evidenceReferences: itemEvidenceRefs,
         contentOrigin: 'deterministic-derived',
         evidenceVerificationStatus: 'verified-excerpt',
         reviewStatus: 'review-required',
@@ -208,10 +278,21 @@ export function generateAssessmentItemsOffline(
       validations.push(validation);
     }
 
+    const fulfillmentStatus =
+      items.length === 0 ? 'insufficient' : items.length < count ? 'partial' : 'complete';
+    if (fulfillmentStatus === 'partial') {
+      warnings.push(
+        `Partial fulfillment: requested ${count} MCQ item(s), but only ${items.length} distinct source concept candidate(s) were available.`,
+      );
+    }
+
     return AssessmentGenerationResultSchema.parse({
       status: 'ok',
-      code: 'GENERATED_OFFLINE_OK',
-      message: `Generated ${items.length} deterministic source-grounded MCQ item(s) requiring educator review.`,
+      code: fulfillmentStatus === 'partial' ? 'GENERATED_OFFLINE_PARTIAL' : 'GENERATED_OFFLINE_OK',
+      message: `Generated ${items.length} of ${count} requested deterministic source-grounded MCQ item(s) requiring educator review.`,
+      requestedCount: count,
+      generatedCount: items.length,
+      fulfillmentStatus,
       simulated: false,
       items,
       validations,

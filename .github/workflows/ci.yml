@@ -72,7 +72,8 @@ jobs:
             "pdfjs-dist" \
             "ANTHROPIC_API_KEY" \
             "OPENAI_API_KEY" \
-            "ASSESSMENT_EXAMINER_TOKEN"; do
+            "ASSESSMENT_EXAMINER_TOKEN" \
+            "ASSESSMENT_AUTHOR_TOKEN"; do
             if grep -R "$pattern" apps/web/dist/; then
               echo "ERROR: Forbidden pattern '$pattern' found in client bundle!"
               exit 1

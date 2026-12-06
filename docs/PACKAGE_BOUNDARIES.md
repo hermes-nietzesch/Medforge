@@ -19,7 +19,7 @@ MedForge enforces strict dependency boundaries across all ten workspaces and dev
 
 ## Enforceable Server-Only Isolation Mechanisms
 
-1. **Package Split:** Live AI SDKs live in `@medforge/providers-server`; PDF parsing lives in `@medforge/knowledge-server`; AI assessment generation and answer-key isolated attempt stores live in `@medforge/assessment-server`.
+1. **Package Split:** Live AI SDKs live in `@medforge/providers-server`; PDF parsing lives in `@medforge/knowledge-server`; AI assessment generation, server-held assessment drafts (`InMemoryAssessmentDraftStore`), and answer-key isolated attempt stores (`InMemoryAssessmentAttemptStore`) live in `@medforge/assessment-server`.
 2. **Vite Bundler Restriction:** `forbidServerOnlyImports()` in `apps/web/vite.config.ts` inspects both `resolveId()` and post-resolution `load()` hooks to reject `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/api`, `pdfjs-dist`, `hono`, `@hono/node-server`, `@anthropic-ai/sdk`, `@google/genai`, or `openai` across static, dynamic, side-effect, re-export, alias, and relative imports (verified in `apps/web/src/security.test.ts`).
 3. **Runtime Guards:** `assertServerRuntime()`, `assertKnowledgeServerRuntime()`, and `assertAssessmentServerRuntime()` throw `BROWSER_EXECUTION_FORBIDDEN` if browser globals exist.
 4. **Multi-Form Import Boundary Tests:** `packages/core/src/boundaries.test.ts` audits all 10 workspaces and all 22 offline examples.

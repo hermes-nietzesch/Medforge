@@ -14,6 +14,7 @@ export {
 } from './validation.js';
 export {
   assembleAssessmentFromBlueprint,
+  type BlueprintAssemblyOptions,
   type BlueprintAssemblyResult,
 } from './blueprints.js';
 export {
@@ -36,6 +37,7 @@ export {
   toLearnerVisibleItem,
   type CreateAttemptInput,
   type LearnerAttemptSnapshot,
+  type LearnerProjectionOptions,
 } from './attempts.js';
 export {
   analyzeSeqFormativeKeywords,
@@ -47,11 +49,16 @@ export {
 } from './scoring.js';
 export {
   generateAssessmentFeedback,
+  projectAttemptResults,
   type GenerateFeedbackOptions,
+  type ProjectedAttemptResults,
+  type ReleasedExplanationProjection,
+  type ResultProjectionPolicyOptions,
 } from './feedback.js';
 export {
   computeAssessmentPerformanceSummary,
   computeCohortItemAnalysis,
+  type PerformanceSummaryOptions,
 } from './analytics.js';
 export {
   runSyntheticAssessmentQualityBenchmark,

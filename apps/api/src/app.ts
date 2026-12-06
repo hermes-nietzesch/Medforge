@@ -10,6 +10,7 @@ import {
 import {
   generateAssessmentWithOrchestrator,
   InMemoryAssessmentAttemptStore,
+  InMemoryAssessmentDraftStore,
 } from '@medforge/assessment-server';
 import {
   buildDeterministicKnowledgeObject,
@@ -126,7 +127,12 @@ const AssessmentBlueprintBodySchema = z.object({
   seed: z.string().trim().min(1).max(120).optional(),
 });
 
+const AUTHORING_SECURITY_DISCLOSURE =
+  'Authoring/self-study mode exposes complete draft items including answer keys and is NOT a secure examination workflow.';
+
 const AssessmentGenerateBodySchema = z.object({
+  mode: z.enum(['administered', 'authoring']).default('administered'),
+  title: z.string().trim().min(1).max(200).optional(),
   document: SourceDocumentSchema,
   chunks: z.array(DocumentChunkSchema).max(500),
   knowledgeObjects: z.array(KnowledgeObjectSchema).max(50).optional(),
@@ -134,12 +140,37 @@ const AssessmentGenerateBodySchema = z.object({
   maxTokens: z.number().int().positive().max(8192).optional(),
 });
 
-const AssessmentAttemptCreateBodySchema = z.object({
+const AssessmentDraftCreateBodySchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   items: z.array(AssessmentItemSchema).min(1).max(200),
-  releaseExplanationsOnSubmit: z.boolean().optional(),
-  negativeMarking: NegativeMarkingPolicySchema.optional(),
 });
+
+const AssessmentAttemptCreateBodySchema = z
+  .object({
+    mode: z.enum(['administered', 'practice']).default('administered'),
+    draftId: StableIdSchema.optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    items: z.array(AssessmentItemSchema).min(1).max(200).optional(),
+    releaseExplanationsOnSubmit: z.boolean().optional(),
+    releaseCorrectnessOnSubmit: z.boolean().optional(),
+    negativeMarking: NegativeMarkingPolicySchema.optional(),
+  })
+  .superRefine((body, ctx) => {
+    if (body.mode === 'administered' && !body.draftId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Administered attempts require a server-held draftId and cannot accept client-supplied answer keys.',
+        path: ['draftId'],
+      });
+    }
+    if (body.mode === 'practice' && !body.draftId && (!body.items || body.items.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Practice attempts require either draftId or explicit items.',
+        path: ['items'],
+      });
+    }
+  });
 
 const AssessmentAttemptSubmitBodySchema = z.object({
   responses: z.array(AssessmentResponseSchema).max(200),
@@ -152,13 +183,23 @@ const AssessmentAttemptEvaluateBodySchema = z.object({
 function mapProviderErrorStatus(
   error: ProviderError,
 ): 400 | 401 | 403 | 404 | 408 | 429 | 500 | 502 | 503 | 504 {
-  if (error.structured.code === 'ATTEMPT_NOT_FOUND') {
+  if (
+    error.structured.code === 'ATTEMPT_NOT_FOUND' ||
+    error.structured.code === 'DRAFT_NOT_FOUND'
+  ) {
     return 404;
   }
-  if (error.structured.code === 'EXAMINER_AUTHORIZATION_REQUIRED') {
+  if (
+    error.structured.code === 'EXAMINER_AUTHORIZATION_REQUIRED' ||
+    error.structured.code === 'EXAMINER_AUTHORIZATION_NOT_CONFIGURED' ||
+    error.structured.code === 'AUTHOR_AUTHORIZATION_REQUIRED'
+  ) {
     return 403;
   }
-  if (error.structured.code === 'ATTEMPT_UNAUTHORIZED') {
+  if (
+    error.structured.code === 'ATTEMPT_UNAUTHORIZED' ||
+    error.structured.code === 'DRAFT_UNAUTHORIZED'
+  ) {
     return 401;
   }
   switch (error.structured.category) {
@@ -209,6 +250,12 @@ export function createApp(
   const extractionConcurrencyLimiter = new ExtractionConcurrencyLimiter(
     config.knowledgeMaxConcurrentExtractions,
   );
+  const draftStore = new InMemoryAssessmentDraftStore({
+    maxDrafts: config.assessmentMaxActiveDrafts,
+    ttlMs: config.assessmentDraftTtlMs,
+    authorAuthToken: config.assessmentAuthorToken,
+    now: nowFn,
+  });
   const attemptStore = new InMemoryAssessmentAttemptStore({
     maxAttempts: config.assessmentMaxActiveAttempts,
     ttlMs: config.assessmentAttemptTtlMs,
@@ -224,7 +271,14 @@ export function createApp(
         return config.corsAllowedOrigins.includes(origin) ? origin : null;
       },
       allowMethods: ['GET', 'POST', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'Authorization', 'X-Attempt-Token', 'X-Examiner-Token'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Attempt-Token',
+        'X-Examiner-Token',
+        'X-Draft-Token',
+        'X-Author-Token',
+      ],
       maxAge: 600,
     }),
   );
@@ -265,6 +319,7 @@ export function createApp(
         'POST /api/v1/assessment/validate',
         'POST /api/v1/assessment/blueprint',
         'POST /api/v1/assessment/generate',
+        'POST /api/v1/assessment/drafts',
         'POST /api/v1/assessment/attempts',
         'POST /api/v1/assessment/attempts/:id/submit',
         'POST /api/v1/assessment/attempts/:id/evaluate',
@@ -277,11 +332,20 @@ export function createApp(
       assessment: {
         supportedItemTypes: ['mcq', 'seq', 'osce'],
         answerKeyIsolation: true,
+        endToEndDraftIsolation: true,
+        examinerAuthorizationConfigured: attemptStore.examinerConfigured,
+        authorAuthorizationConfigured: Boolean(config.assessmentAuthorToken),
+        trustBoundary:
+          config.nodeEnv === 'production'
+            ? 'authenticated-single-instance-prototype'
+            : 'single-instance-local-development-only',
         medicallyReviewed: false,
         clinicallyValidated: false,
         maxItemsPerRequest: config.assessmentMaxItemsPerRequest,
         maxActiveAttempts: config.assessmentMaxActiveAttempts,
         attemptTtlMs: config.assessmentAttemptTtlMs,
+        maxActiveDrafts: config.assessmentMaxActiveDrafts,
+        draftTtlMs: config.assessmentDraftTtlMs,
       },
       limits: {
         maxRequestBodyBytes: config.maxRequestBodyBytes,
@@ -1258,7 +1322,68 @@ export function createApp(
           }
         },
       });
-      return c.json(generated, 200);
+
+      if (data.mode === 'authoring') {
+        if (config.assessmentAuthorToken) {
+          const authorHeader =
+            c.req.header('x-author-token')
+              ? `Bearer ${c.req.header('x-author-token')}`
+              : c.req.header('authorization');
+          if (!verifyBearerToken(authorHeader, config.assessmentAuthorToken)) {
+            const error = StructuredErrorSchema.parse({
+              code: 'AUTHOR_AUTHORIZATION_REQUIRED',
+              message:
+                'Valid X-Author-Token authorization is required for authoring-mode full item output.',
+              category: 'authentication',
+              retryable: false,
+            });
+            return c.json({error}, 403);
+          }
+        }
+        return c.json(
+          {
+            ...generated,
+            mode: 'authoring',
+            securityDisclosure: AUTHORING_SECURITY_DISCLOSURE,
+          },
+          200,
+        );
+      }
+
+      // Administered mode (default): retain complete generated items server-side
+      // and return only opaque draftId, ownership token, and stripped learner previews.
+      if (generated.status !== 'ok' || generated.items.length === 0) {
+        const {items: _omitted, ...safeResult} = generated;
+        return c.json(
+          {
+            ...safeResult,
+            mode: 'administered',
+            answerKeysRetainedServerSide: true,
+            learnerPreviewItems: [],
+          },
+          200,
+        );
+      }
+
+      const stored = draftStore.storeDraft({
+        title:
+          data.title ??
+          `${data.request.specialty} ${data.request.itemType.toUpperCase()} Assessment`,
+        items: generated.items,
+      });
+      const {items: _strippedItems, ...safeResult} = generated;
+      return c.json(
+        {
+          ...safeResult,
+          mode: 'administered',
+          answerKeysRetainedServerSide: true,
+          draftId: stored.draftId,
+          draftAccessToken: stored.draftAccessToken,
+          expiresAt: stored.expiresAt,
+          learnerPreviewItems: stored.learnerPreviewItems,
+        },
+        200,
+      );
     } catch (err) {
       if (err instanceof ProviderError) {
         if (err.structured.retryAfterSeconds !== undefined) {
@@ -1277,6 +1402,73 @@ export function createApp(
       if (!handedOffToUpstream) {
         releaseSlotOnce();
       }
+    }
+  });
+
+  app.post('/api/v1/assessment/drafts', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) {
+      return boundary.response;
+    }
+
+    if (config.assessmentAuthorToken) {
+      const authorHeader = c.req.header('x-author-token')
+        ? `Bearer ${c.req.header('x-author-token')}`
+        : c.req.header('authorization');
+      if (!verifyBearerToken(authorHeader, config.assessmentAuthorToken)) {
+        const error = StructuredErrorSchema.parse({
+          code: 'AUTHOR_AUTHORIZATION_REQUIRED',
+          message:
+            'Valid X-Author-Token authorization is required to register server-held assessment drafts.',
+          category: 'authentication',
+          retryable: false,
+        });
+        return c.json({error}, 403);
+      }
+    }
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxKnowledgeBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) {
+      return preflight.response;
+    }
+
+    const parsedBody = AssessmentDraftCreateBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_DRAFT_REQUEST',
+        message: 'Request payload failed assessment draft registration schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    if (parsedBody.data.items.length > config.assessmentMaxItemsPerRequest) {
+      const error = StructuredErrorSchema.parse({
+        code: 'ASSESSMENT_ITEM_LIMIT_EXCEEDED',
+        message: `Draft exceeds server item limit (${config.assessmentMaxItemsPerRequest}).`,
+        category: 'validation',
+        retryable: false,
+      });
+      return c.json({error}, 400);
+    }
+
+    try {
+      const stored = draftStore.storeDraft({
+        title: parsedBody.data.title,
+        items: parsedBody.data.items,
+      });
+      return c.json(stored, 201);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
     }
   });
 
@@ -1299,7 +1491,9 @@ export function createApp(
     if (!parsedBody.success) {
       const error = StructuredErrorSchema.parse({
         code: 'INVALID_ATTEMPT_REQUEST',
-        message: 'Request payload failed assessment attempt creation schema.',
+        message:
+          parsedBody.error.issues[0]?.message ??
+          'Request payload failed assessment attempt creation schema.',
         category: 'validation',
         retryable: false,
         details: {issueCount: parsedBody.error.issues.length},
@@ -1308,24 +1502,68 @@ export function createApp(
     }
 
     const data = parsedBody.data;
-    if (data.items.length > config.assessmentMaxItemsPerRequest) {
-      const error = StructuredErrorSchema.parse({
-        code: 'ASSESSMENT_ITEM_LIMIT_EXCEEDED',
-        message: `Attempt exceeds server item limit (${config.assessmentMaxItemsPerRequest}).`,
-        category: 'validation',
-        retryable: false,
-      });
-      return c.json({error}, 400);
-    }
-
     try {
+      let attemptItems;
+      let attemptTitle = data.title;
+
+      if (data.draftId) {
+        const draftToken =
+          c.req.header('x-draft-token') ??
+          c.req.header('x-author-token') ??
+          extractCanonicalBearerToken(c.req.header('authorization')) ??
+          undefined;
+        const resolved = draftStore.resolveDraftItems(data.draftId, draftToken);
+        attemptItems = resolved.items;
+        attemptTitle = data.title ?? resolved.title;
+      } else {
+        // Only explicit practice mode may supply raw items (never administered mode)
+        if (config.assessmentAuthorToken) {
+          const authorHeader = c.req.header('x-author-token')
+            ? `Bearer ${c.req.header('x-author-token')}`
+            : c.req.header('authorization');
+          if (!verifyBearerToken(authorHeader, config.assessmentAuthorToken)) {
+            const error = StructuredErrorSchema.parse({
+              code: 'AUTHOR_AUTHORIZATION_REQUIRED',
+              message:
+                'Valid X-Author-Token is required when starting a practice attempt with client-supplied items.',
+              category: 'authentication',
+              retryable: false,
+            });
+            return c.json({error}, 403);
+          }
+        }
+        attemptItems = data.items!;
+      }
+
+      if (attemptItems.length > config.assessmentMaxItemsPerRequest) {
+        const error = StructuredErrorSchema.parse({
+          code: 'ASSESSMENT_ITEM_LIMIT_EXCEEDED',
+          message: `Attempt exceeds server item limit (${config.assessmentMaxItemsPerRequest}).`,
+          category: 'validation',
+          retryable: false,
+        });
+        return c.json({error}, 400);
+      }
+
       const created = attemptStore.createAttempt({
-        title: data.title,
-        items: data.items,
+        title: attemptTitle,
+        items: attemptItems,
+        mode: data.mode,
         releaseExplanationsOnSubmit: data.releaseExplanationsOnSubmit,
+        releaseCorrectnessOnSubmit: data.releaseCorrectnessOnSubmit,
         negativeMarking: data.negativeMarking,
       });
-      return c.json(created, 201);
+
+      return c.json(
+        {
+          ...created,
+          ...(data.draftId ? {draftId: data.draftId} : {}),
+          ...(data.mode === 'practice' && !data.draftId
+            ? {securityDisclosure: AUTHORING_SECURITY_DISCLOSURE}
+            : {}),
+        },
+        201,
+      );
     } catch (err) {
       if (err instanceof ProviderError) {
         return c.json({error: err.structured}, mapProviderErrorStatus(err));
@@ -1384,6 +1622,17 @@ export function createApp(
       return boundary.response;
     }
 
+    if (!config.assessmentExaminerToken) {
+      const error = StructuredErrorSchema.parse({
+        code: 'EXAMINER_AUTHORIZATION_NOT_CONFIGURED',
+        message:
+          'Examiner authorization is not configured on this server (set ASSESSMENT_EXAMINER_TOKEN).',
+        category: 'authentication',
+        retryable: false,
+      });
+      return c.json({error}, 403);
+    }
+
     const preflight = await readAndRateLimitJson(
       c,
       config.maxRequestBodyBytes,
@@ -1406,10 +1655,8 @@ export function createApp(
     }
 
     const attemptId = c.req.param('id');
-    const examinerToken =
-      c.req.header('x-examiner-token') ??
-      extractCanonicalBearerToken(c.req.header('authorization')) ??
-      undefined;
+    // Examiner endpoints strictly read X-Examiner-Token (never accepting learner X-Attempt-Token)
+    const examinerToken = c.req.header('x-examiner-token') ?? undefined;
 
     try {
       const result = attemptStore.evaluateAttempt(
@@ -1462,13 +1709,15 @@ export function createApp(
     }
 
     const attemptId = c.req.param('id');
+    const requestedView = c.req.query('view');
     const examinerToken = c.req.header('x-examiner-token');
-    const role = examinerToken ? ('examiner' as const) : ('learner' as const);
-    const token =
-      examinerToken ??
-      c.req.header('x-attempt-token') ??
-      extractCanonicalBearerToken(c.req.header('authorization')) ??
-      undefined;
+    const wantsExaminerView = requestedView === 'examiner' || examinerToken !== undefined;
+    const role = wantsExaminerView ? ('examiner' as const) : ('learner' as const);
+    const token = wantsExaminerView
+      ? (examinerToken ?? undefined)
+      : (c.req.header('x-attempt-token') ??
+        extractCanonicalBearerToken(c.req.header('authorization')) ??
+        undefined);
 
     try {
       const results = attemptStore.getResults(attemptId, token, role);

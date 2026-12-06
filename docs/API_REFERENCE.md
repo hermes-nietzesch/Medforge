@@ -91,20 +91,26 @@ Validates an `AssessmentItem` payload deterministically via `validateAssessmentI
 
 ## 10. `POST /api/v1/assessment/blueprint`
 
-Takes `{ blueprint, items, seed? }`, enforces `ASSESSMENT_MAX_ITEMS_PER_REQUEST`, and executes `assembleAssessmentFromBlueprint` (`200 OK`). Returns `{ satisfied, blueprintId, selectedItems, totalMarks, estimatedMinutes, unmetConstraints, resolutionNotes }` without silently substituting unrelated items on constraint failure.
+Takes `{ blueprint, items, seed?, maxSearchSteps? }`, enforces `ASSESSMENT_MAX_ITEMS_PER_REQUEST`, and executes `assembleAssessmentFromBlueprint` (`200 OK`). Returns `{ satisfied, status, searchBudgetExhausted, blueprintId, selectedItems, totalMarks, estimatedMinutes, unmetConstraints, resolutionNotes }` — rejecting conflicting duplicate item IDs (`status: 'invalid-input'`) and distinguishing `impossible` from `search-budget-exhausted` without silently substituting unrelated items.
 
 ## 11. `POST /api/v1/assessment/generate`
 
-Routes `{ document, chunks, knowledgeObjects?, request, maxTokens? }` through `generateAssessmentWithOrchestrator`:
+Routes `{ mode?, title?, document, chunks, knowledgeObjects?, request, maxTokens? }` through `generateAssessmentWithOrchestrator`:
 
+- **Administered Mode (`mode: 'administered'`, default):** Stores complete generated items strictly server-side inside `InMemoryAssessmentDraftStore` (`ASSESSMENT_MAX_ACTIVE_DRAFTS`, `ASSESSMENT_DRAFT_TTL_MS`) and returns `{ status, code, message, mode: 'administered', answerKeysRetainedServerSide: true, draftId, draftAccessToken, expiresAt, learnerPreviewItems, validations, warnings, ... }` with **zero** answer keys, explanations, rubrics, or OSCE checklists transmitted to the browser.
+- **Authoring / Self-Study Mode (`mode: 'authoring'`):** Returns complete draft items alongside an explicit `securityDisclosure` stating that authoring mode exposes answer keys and is not a secure examination workflow.
 - **Task Allowlist & Live Gating:** Checks `AI_ALLOWED_TASKS` for `assessment-{mcq,seq,osce}-generation`; non-`mock` `providerId` requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, and `liveConcurrencyLimiter`.
 - **Integrity, PHI & Strict Schemas:** Rejects tampered sources (`400 SOURCE_INTEGRITY_ERROR`), potential PHI (`400 POTENTIAL_PHI_DETECTED`), and malformed live model responses (`502 INVALID_ASSESSMENT_PROPOSAL` with zero mock fallback).
 
-## 12. Server-Administered Attempts (`/api/v1/assessment/attempts*`)
+## 12. Server-Held Drafts (`POST /api/v1/assessment/drafts`)
+
+Accepts `{ title?, items }` (authenticated via optional `X-Author-Token` when `ASSESSMENT_AUTHOR_TOKEN` is configured), validates and deep-clones items into `InMemoryAssessmentDraftStore`, and returns `201 Created` with `{ draftId, draftAccessToken, expiresAt, learnerPreviewItems }` (stripping all answer keys, rubrics, and examiner scripts).
+
+## 13. Server-Administered Attempts (`/api/v1/assessment/attempts*`)
 
 Maintains full `AssessmentItem` keys inside `InMemoryAssessmentAttemptStore` under `ASSESSMENT_MAX_ACTIVE_ATTEMPTS` (`429 ATTEMPT_CAPACITY_EXCEEDED`) and `ASSESSMENT_ATTEMPT_TTL_MS`:
 
-- **`POST /api/v1/assessment/attempts` (`201 Created`):** Creates an in-progress attempt and returns `{ attemptId, snapshot, learnerAccessToken, examinerAccessToken, expiresAt }`. The `snapshot` passes through `toLearnerVisibleItem` and contains zero answer keys or examiner scripts.
-- **`POST /api/v1/assessment/attempts/:id/submit` (`200 OK`):** Authenticated with `X-Attempt-Token` (or Bearer fallback). Records `AssessmentResponse[]`, auto-grades MCQs, leaves SEQ/OSCE items `pending-manual-grading`, and releases explanations only when `releaseExplanationsOnSubmit: true`.
-- **`POST /api/v1/assessment/attempts/:id/evaluate` (`200 OK`):** Authenticated strictly with `X-Examiner-Token` matching the attempt examiner token or server `ASSESSMENT_EXAMINER_TOKEN`. Rejects learner tokens with `403 EXAMINER_AUTHORIZATION_REQUIRED`.
-- **`GET /api/v1/assessment/attempts/:id/results` (`200 OK`):** Requires `X-Attempt-Token` (learner) or `X-Examiner-Token` (examiner). Rejects pre-submission learner reads with `400 ATTEMPT_NOT_SUBMITTED`.
+- **`POST /api/v1/assessment/attempts` (`201 Created`):** In `administered` mode (default), requires `{ mode: 'administered', draftId }` plus header `X-Draft-Token` (or `X-Author-Token`), rejects client-supplied `items`, and returns `{ attemptId, draftId, mode, snapshot, learnerAccessToken, expiresAt }`. **Never** returns an examiner token. The `snapshot` passes through `toLearnerVisibleItem(..., { mode: 'administered' })` and contains zero answer keys, rubrics, examiner scripts, or OSCE checklist previews.
+- **`POST /api/v1/assessment/attempts/:id/submit` (`200 OK`):** Authenticated with `X-Attempt-Token` (or Bearer fallback). Records `AssessmentResponse[]`, auto-grades MCQs, leaves SEQ/OSCE items `pending-manual-grading`, and projects results via `projectAttemptResults` honoring `releaseCorrectnessOnSubmit` and `releaseExplanationsOnSubmit`.
+- **`POST /api/v1/assessment/attempts/:id/evaluate` (`200 OK`):** Authenticated strictly with `X-Examiner-Token` matching server-configured `ASSESSMENT_EXAMINER_TOKEN`. Fails closed with `403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED` when unset and rejects learner/invalid tokens with `403 EXAMINER_AUTHORIZATION_REQUIRED`. Rejects duplicate `itemId` entries in one request and requires `revision: { reason }` to overwrite existing evaluations.
+- **`GET /api/v1/assessment/attempts/:id/results` (`200 OK`):** Learner view requires `X-Attempt-Token` and rejects pre-submission/cancelled reads with `400 ATTEMPT_NOT_SUBMITTED`. Examiner view (`?view=examiner`) strictly requires `X-Examiner-Token` (`403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED` when unset; `403 EXAMINER_AUTHORIZATION_REQUIRED` on learner/wrong token).

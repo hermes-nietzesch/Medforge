@@ -189,6 +189,8 @@ export const MCQItemSchema = z
   })
   .superRefine((item, ctx) => {
     const optionIds = new Set<string>();
+    const optionLabels = new Set<string>();
+    const optionTexts = new Set<string>();
     for (let i = 0; i < item.options.length; i += 1) {
       const opt = item.options[i];
       if (optionIds.has(opt.id)) {
@@ -199,6 +201,31 @@ export const MCQItemSchema = z
         });
       }
       optionIds.add(opt.id);
+
+      const normLabel = opt.label.trim().toLowerCase();
+      if (optionLabels.has(normLabel)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate option label "${opt.label}"`,
+          path: ['options', i, 'label'],
+        });
+      }
+      optionLabels.add(normLabel);
+
+      const normText = opt.text
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (optionTexts.has(normText)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate normalized option text "${opt.text}"`,
+          path: ['options', i, 'text'],
+        });
+      }
+      optionTexts.add(normText);
     }
     if (!optionIds.has(item.correctOptionId)) {
       ctx.addIssue({
@@ -206,6 +233,15 @@ export const MCQItemSchema = z
         message: 'correctOptionId must match an existing option identifier',
         path: ['correctOptionId'],
       });
+    }
+    for (const key of Object.keys(item.distractorExplanations)) {
+      if (!optionIds.has(key) || key === item.correctOptionId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `distractorExplanations key "${key}" must reference a valid distractor option identifier`,
+          path: ['distractorExplanations', key],
+        });
+      }
     }
   });
 
@@ -360,6 +396,13 @@ export const OSCEStationSchema = z
         });
       }
       globalIds.add(g.id);
+      if (checklistIds.has(g.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `OSCE global rating identifier "${g.id}" collides with checklist item identifier`,
+          path: ['globalRatingCriteria', i, 'id'],
+        });
+      }
       globalWeightSum += g.weightMarks;
     }
 
@@ -459,7 +502,12 @@ export const LearnerVisibleOSCEStationSchema = z
     candidateInstructions: z.string().trim().min(1),
     syntheticScenario: z.string().trim().min(1),
     durationMinutes: z.number().positive(),
-    checklistPreview: z.array(z.object({id: StableIdSchema, description: z.string().trim().min(1)}).strict()),
+    /**
+     * Omitted in administered examination mode so expected OSCE checklist actions are never leaked.
+     */
+    checklistPreview: z
+      .array(z.object({id: StableIdSchema, description: z.string().trim().min(1)}).strict())
+      .optional(),
   })
   .strict();
 
@@ -563,6 +611,11 @@ export const AssessmentResponseSchema = z.discriminatedUnion('itemType', [
   }),
 ]);
 
+export const ManualEvaluationRevisionSchema = z.object({
+  reason: z.string().trim().min(1),
+  revisedAt: z.string().datetime({offset: true}).optional(),
+});
+
 export const ManualEvaluationInputSchema = z.discriminatedUnion('itemType', [
   z.object({
     itemId: StableIdSchema,
@@ -570,7 +623,9 @@ export const ManualEvaluationInputSchema = z.discriminatedUnion('itemType', [
     evaluatorId: StableIdSchema,
     criterionScores: z.array(CriterionScoreSchema).min(1),
     overallNote: z.string().trim().min(1).optional(),
+    learnerFeedbackNote: z.string().trim().min(1).optional(),
     evaluatedAt: z.string().datetime({offset: true}).optional(),
+    revision: ManualEvaluationRevisionSchema.optional(),
   }),
   z.object({
     itemId: StableIdSchema,
@@ -583,12 +638,15 @@ export const ManualEvaluationInputSchema = z.discriminatedUnion('itemType', [
           criterionId: StableIdSchema,
           rating: z.number().nonnegative(),
           awardedMarks: z.number().nonnegative().optional(),
+          allowAuthorizedScoreOverride: z.boolean().optional(),
           note: z.string().trim().min(1).optional(),
         }),
       )
       .default([]),
     overallNote: z.string().trim().min(1).optional(),
+    learnerFeedbackNote: z.string().trim().min(1).optional(),
     evaluatedAt: z.string().datetime({offset: true}).optional(),
+    revision: ManualEvaluationRevisionSchema.optional(),
   }),
 ]);
 
@@ -609,6 +667,7 @@ export const AssessmentItemScoreSchema = z.object({
   criterionBreakdown: z.array(CriterionScoreSchema).default([]),
   criticalActionOmissions: z.array(StableIdSchema).default([]),
   examinerNote: z.string().optional(),
+  learnerFeedbackNote: z.string().optional(),
 });
 
 export const AssessmentScoreSchema = z.object({
@@ -694,6 +753,18 @@ export const AssessmentAttemptSchema = z.object({
   manualEvaluations: z.array(ManualEvaluationInputSchema).default([]),
   negativeMarking: NegativeMarkingPolicySchema.optional(),
   releaseExplanationsOnSubmit: z.boolean().default(true),
+  releaseCorrectnessOnSubmit: z.boolean().default(true),
+  evaluationRevisions: z
+    .array(
+      z.object({
+        itemId: StableIdSchema,
+        evaluatorId: StableIdSchema,
+        previousEvaluatorId: StableIdSchema.optional(),
+        reason: z.string().trim().min(1),
+        revisedAt: z.string().datetime({offset: true}),
+      }),
+    )
+    .default([]),
   createdAt: z.string().datetime({offset: true}),
   startedAt: z.string().datetime({offset: true}).optional(),
   submittedAt: z.string().datetime({offset: true}).optional(),
@@ -721,6 +792,7 @@ export const AssessmentValidationResultSchema = z.object({
   valid: z.boolean(),
   schemaValid: z.boolean(),
   evidenceVerified: z.boolean(),
+  declaredEvidenceMatchesVerified: z.boolean().default(true),
   structuralErrorCount: z.number().int().nonnegative(),
   heuristicWarningCount: z.number().int().nonnegative(),
   findings: z.array(AssessmentValidationFindingSchema),
@@ -741,8 +813,15 @@ const PerformanceBucketSchema = z.object({
 
 export const AssessmentPerformanceSummarySchema = z.object({
   scope: z.literal('synthetic-or-prototype-educational-summary-not-clinical-validation'),
+  aggregationPolicy: z
+    .enum(['submitted-and-evaluated-only', 'include-in-progress-practice'])
+    .default('submitted-and-evaluated-only'),
   attemptCount: z.number().int().nonnegative(),
+  excludedAttemptCount: z.number().int().nonnegative().default(0),
   totalAttemptedItems: z.number().int().nonnegative(),
+  presentedItemCount: z.number().int().nonnegative().default(0),
+  answeredItemCount: z.number().int().nonnegative().default(0),
+  manuallyGradedItemCount: z.number().int().nonnegative().default(0),
   autoGradedCorrectCount: z.number().int().nonnegative(),
   autoGradedIncorrectCount: z.number().int().nonnegative(),
   unansweredCount: z.number().int().nonnegative(),
@@ -758,7 +837,9 @@ export const AssessmentPerformanceSummarySchema = z.object({
   byCognitiveLevel: z.array(PerformanceBucketSchema),
   rubricCriterionPerformance: z.array(
     z.object({
+      itemId: StableIdSchema,
       criterionId: StableIdSchema,
+      namespacedKey: z.string().trim().min(1),
       evaluatedCount: z.number().int().nonnegative(),
       marksAwarded: z.number(),
       marksAvailable: z.number().nonnegative(),
@@ -804,6 +885,9 @@ export const AssessmentGenerationResultSchema = z.object({
     .trim()
     .regex(/^[A-Z][A-Z0-9_]*$/),
   message: z.string().trim().min(1),
+  requestedCount: z.number().int().positive().optional(),
+  generatedCount: z.number().int().nonnegative().optional(),
+  fulfillmentStatus: z.enum(['complete', 'partial', 'insufficient']).optional(),
   executionMode: ExecutionModeSchema.optional(),
   simulated: z.boolean().default(false),
   items: z.array(AssessmentItemSchema).default([]),

@@ -9,6 +9,11 @@ export {
   type GenerateAssessmentOptions,
 } from './aiGeneration.js';
 export {
+  InMemoryAssessmentDraftStore,
+  type AssessmentDraftStoreOptions,
+  type StoredDraftSummary,
+} from './draftStore.js';
+export {
   InMemoryAssessmentAttemptStore,
   type AssessmentAttemptStoreOptions,
   type CreateServerAttemptInput,

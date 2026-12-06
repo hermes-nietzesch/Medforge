@@ -147,6 +147,7 @@ export function scoreSeqItem(
     criterionBreakdown: breakdown,
     criticalActionOmissions: [],
     examinerNote: evaluation.overallNote,
+    learnerFeedbackNote: evaluation.learnerFeedbackNote,
   };
 }
 
@@ -169,6 +170,26 @@ export function scoreOsceStation(
   }
 
   const checklistById = new Map(station.checklist.map((c) => [c.id, c]));
+  const globalById = new Map(station.globalRatingCriteria.map((g) => [g.id, g]));
+
+  // Reject colliding criterion IDs across checklist and global rating namespaces
+  for (const gId of globalById.keys()) {
+    if (checklistById.has(gId)) {
+      throw new Error(
+        `OSCE station "${station.id}" has colliding criterion identifier "${gId}" across checklist and globalRatingCriteria.`,
+      );
+    }
+  }
+
+  // Reconcile station marks with scoring components
+  const checklistSum = station.checklist.reduce((acc, c) => acc + c.maxMarks, 0);
+  const globalWeightSum = station.globalRatingCriteria.reduce((acc, g) => acc + g.weightMarks, 0);
+  if (!approxEqual(checklistSum + globalWeightSum, station.maxMarks)) {
+    throw new Error(
+      `OSCE station "${station.id}" component marks (${checklistSum + globalWeightSum}) do not reconcile with maxMarks (${station.maxMarks}).`,
+    );
+  }
+
   const seenChecklist = new Set<string>();
   const criticalSet = new Set(station.criticalActionIds);
   const criticalActionOmissions: string[] = [];
@@ -190,20 +211,41 @@ export function scoreOsceStation(
       );
     }
 
-    const defaultPartial = def.partialCreditMarks ?? roundToPrecision(def.maxMarks / 2, 4);
-    const points =
-      entry.awardedPoints !== undefined
-        ? entry.awardedPoints
-        : entry.outcome === 'performed-adequately'
-          ? def.maxMarks
-          : entry.outcome === 'partially-performed'
-            ? defaultPartial
-            : 0;
-
-    if (points < 0 || points > def.maxMarks + 1e-6) {
-      throw new Error(
-        `Checklist points (${points}) for "${def.id}" exceed bounds [0, ${def.maxMarks}].`,
-      );
+    let points: number;
+    if (entry.outcome === 'not-performed') {
+      if (entry.awardedPoints !== undefined && !approxEqual(entry.awardedPoints, 0)) {
+        throw new Error(
+          `Contradictory OSCE score for "${def.id}": outcome "not-performed" must receive 0 marks (got ${entry.awardedPoints}).`,
+        );
+      }
+      points = 0;
+    } else if (entry.outcome === 'performed-adequately') {
+      if (entry.awardedPoints !== undefined && !approxEqual(entry.awardedPoints, def.maxMarks)) {
+        throw new Error(
+          `Contradictory OSCE score for "${def.id}": outcome "performed-adequately" must receive full marks ${def.maxMarks} (got ${entry.awardedPoints}).`,
+        );
+      }
+      points = def.maxMarks;
+    } else {
+      const defaultPartial = def.partialCreditMarks ?? roundToPrecision(def.maxMarks / 2, 4);
+      if (entry.awardedPoints !== undefined) {
+        if (
+          def.partialCreditMarks !== undefined &&
+          !approxEqual(entry.awardedPoints, def.partialCreditMarks)
+        ) {
+          throw new Error(
+            `Contradictory OSCE partial score for "${def.id}": rubric defines partialCreditMarks=${def.partialCreditMarks} (got ${entry.awardedPoints}).`,
+          );
+        }
+        if (entry.awardedPoints <= 0 || entry.awardedPoints >= def.maxMarks - 1e-6) {
+          throw new Error(
+            `Contradictory OSCE partial score for "${def.id}": "partially-performed" must be strictly between 0 and ${def.maxMarks} (got ${entry.awardedPoints}).`,
+          );
+        }
+        points = entry.awardedPoints;
+      } else {
+        points = defaultPartial;
+      }
     }
 
     if (criticalSet.has(def.id) && entry.outcome === 'not-performed') {
@@ -220,11 +262,10 @@ export function scoreOsceStation(
 
   if (seenChecklist.size !== checklistById.size) {
     throw new Error(
-      `OSCE evaluation for "${station.id}" must cover all ${checklistById.size} checklist items.`,
+      `OSCE evaluation for "${station.id}" must cover all ${checklistById.size} checklist items (received ${seenChecklist.size}).`,
     );
   }
 
-  const globalById = new Map(station.globalRatingCriteria.map((g) => [g.id, g]));
   const seenGlobal = new Set<string>();
   for (const gr of evaluation.globalRatings) {
     if (seenGlobal.has(gr.criterionId)) {
@@ -241,10 +282,17 @@ export function scoreOsceStation(
       );
     }
     if (def.weightMarks > 0) {
-      const awarded =
-        gr.awardedMarks !== undefined
-          ? gr.awardedMarks
-          : ((gr.rating - def.scaleMin) / (def.scaleMax - def.scaleMin)) * def.weightMarks;
+      const formulaAwarded =
+        ((gr.rating - def.scaleMin) / (def.scaleMax - def.scaleMin)) * def.weightMarks;
+      let awarded = formulaAwarded;
+      if (gr.awardedMarks !== undefined) {
+        if (!approxEqual(gr.awardedMarks, formulaAwarded) && !gr.allowAuthorizedScoreOverride) {
+          throw new Error(
+            `Global rating awardedMarks (${gr.awardedMarks}) for "${def.id}" contradicts linear formula (${roundToPrecision(formulaAwarded, 4)}) without allowAuthorizedScoreOverride=true.`,
+          );
+        }
+        awarded = gr.awardedMarks;
+      }
       if (awarded < 0 || awarded > def.weightMarks + 1e-6) {
         throw new Error(
           `Global rating marks (${awarded}) exceed weightMarks (${def.weightMarks}).`,
@@ -259,6 +307,12 @@ export function scoreOsceStation(
     }
   }
 
+  if (seenGlobal.size !== globalById.size) {
+    throw new Error(
+      `OSCE evaluation for "${station.id}" must include all ${globalById.size} global rating criteria (received ${seenGlobal.size}).`,
+    );
+  }
+
   return {
     itemId: station.id,
     itemType: 'osce',
@@ -269,6 +323,7 @@ export function scoreOsceStation(
     criterionBreakdown: breakdown,
     criticalActionOmissions,
     examinerNote: evaluation.overallNote,
+    learnerFeedbackNote: evaluation.learnerFeedbackNote,
   };
 }
 

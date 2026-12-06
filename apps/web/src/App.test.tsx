@@ -522,7 +522,25 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
                 status: 'ocr_required',
                 code: 'OCR_REQUIRED',
                 message: 'Scanned PDF detected; OCR required.',
-                chunks: [],
+                chunks: [
+                {
+                  id: 'chunk-malformed-1',
+                  documentId: 'doc-malformed-test',
+                  documentHash: 'd'.repeat(64),
+                  chunkHash: 'f'.repeat(64),
+                  chunkIndex: 0,
+                  text: 'Murphy sign indicates focal RUQ tenderness.',
+                  span: {
+                    startOffset: 0,
+                    endOffset: 43,
+                    coordinateSystem: 'utf16-document-normalized',
+                  },
+                  pageStart: 1,
+                  pageEnd: 1,
+                  tokenCount: 6,
+                  specialty: 'Surgery',
+                },
+              ],
                 deduplicated: false,
                 warnings: [],
                 privacyFlags: [],
@@ -726,7 +744,34 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
     };
 
     const learnerSessionToken = 'learner-session-runtime-token';
+    const draftSessionToken = 'draft-session-runtime-token';
     const capturedSignals: AbortSignal[] = [];
+
+    const learnerPreviewMcq = {
+      id: 'mcq-lab-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Surgery',
+      topicId: 'topic-cholecystitis',
+      conceptIds: [],
+      learningObjective: 'Recognize Murphy sign.',
+      objectiveIds: [],
+      intendedDifficulty: 'intermediate',
+      cognitiveLevel: 'understand',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      stem: 'Which sign involves inspiratory arrest on palpation?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+        {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+        {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+      ],
+    };
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (init?.signal) capturedSignals.push(init.signal);
@@ -751,16 +796,25 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
       }
 
       if (urlStr.includes('/api/v1/assessment/generate')) {
-        const parsedReq = JSON.parse(String(init?.body ?? '{}')) as {request: {providerId?: string}};
+        const parsedReq = JSON.parse(String(init?.body ?? '{}')) as {
+          mode?: string;
+          request: {providerId?: string};
+        };
         expect(parsedReq.request.providerId).toBe('mock');
+        expect(parsedReq.mode).toBe('administered');
         return new Response(
           JSON.stringify({
             status: 'ok',
             code: 'GENERATED_OFFLINE_OK',
             message: 'Generated 1 simulated draft MCQ item.',
+            mode: 'administered',
+            answerKeysRetainedServerSide: true,
             executionMode: 'mock',
             simulated: true,
-            items: [generatedMcq],
+            draftId: 'draft-lab-1',
+            draftAccessToken: draftSessionToken,
+            expiresAt: '2026-12-06T08:00:00.000Z',
+            learnerPreviewItems: [learnerPreviewMcq],
             validations: [],
             warnings: [],
             medicallyReviewed: false,
@@ -771,6 +825,16 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
       }
 
       if (urlStr.endsWith('/api/v1/assessment/attempts')) {
+        const headers = init?.headers as Record<string, string>;
+        expect(headers['X-Draft-Token']).toBe(draftSessionToken);
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          mode?: string;
+          draftId?: string;
+          items?: unknown;
+        };
+        expect(body.mode).toBe('administered');
+        expect(body.draftId).toBe('draft-lab-1');
+        expect(body.items).toBeUndefined();
         return new Response(
           JSON.stringify({
             attemptId: 'attempt-lab-1',
@@ -781,31 +845,7 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
               title: 'Surgery MCQ Practice Session',
               status: 'in-progress',
               items: [
-                {
-                  id: 'mcq-lab-1',
-                  schemaVersion: '1.0.0',
-                  itemType: 'mcq',
-                  specialty: 'Surgery',
-                  topicId: 'topic-cholecystitis',
-                  conceptIds: [],
-                  learningObjective: 'Recognize Murphy sign.',
-                  objectiveIds: [],
-                  intendedDifficulty: 'intermediate',
-                  cognitiveLevel: 'understand',
-                  maxMarks: 1,
-                  estimatedMinutes: 1.5,
-                  contentOrigin: 'synthetic',
-                  reviewStatus: 'review-required',
-                  medicallyReviewed: false,
-                  clinicallyValidated: false,
-                  disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
-                  stem: 'Which sign involves inspiratory arrest on palpation?',
-                  options: [
-                    {id: 'opt-a', label: 'A', text: 'Murphy sign'},
-                    {id: 'opt-b', label: 'B', text: 'Psoas sign'},
-                    {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
-                  ],
-                },
+                learnerPreviewMcq,
                 {
                   id: 'seq-lab-1',
                   schemaVersion: '1.0.0',
@@ -847,6 +887,8 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
         JSON.stringify({
           attemptId: 'attempt-lab-1',
           status: 'submitted',
+          role: 'learner',
+          correctnessReleased: true,
           explanationsReleased: true,
           score: {
             gradingStatus: 'partially-graded',
@@ -967,6 +1009,109 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
       expect(resultsPanel).toHaveTextContent('Pending Manual Grading (1 item(s))');
       expect(resultsPanel).toHaveTextContent('HIDDEN_SERVER_EXPLANATION_UNTIL_SUBMIT');
       expect(resultsPanel).toHaveTextContent('Clinically Validated: No');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('rejects malformed assessment API responses and displays Authoring Mode disclosure when toggled', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/api/v1/knowledge/ingest')) {
+        return new Response(
+          JSON.stringify({
+            ingestion: {
+              status: 'ok',
+              code: 'INGESTED_OK',
+              message: 'Ingested cleanly.',
+              document: {
+                id: 'doc-malformed-test',
+                contentHash: 'd'.repeat(64),
+                extractedTextHash: 'e'.repeat(64),
+                metadata: {
+                  title: 'Malformed Response Test Doc',
+                  sourceType: 'markdown',
+                  mimeType: 'text/markdown',
+                  fileName: 'test.md',
+                  byteLength: 80,
+                  pageCount: 1,
+                  specialty: 'Surgery',
+                  ingestedAt: '2026-12-06T07:00:00.000Z',
+                  extractionMethod: 'markdown',
+                },
+                rawText: 'Murphy sign indicates focal RUQ tenderness.',
+                normalizedText: 'Murphy sign indicates focal RUQ tenderness.',
+                pages: [
+                  {
+                    pageNumber: 1,
+                    rawText: 'Murphy sign indicates focal RUQ tenderness.',
+                    normalizedText: 'Murphy sign indicates focal RUQ tenderness.',
+                    startOffset: 0,
+                    endOffset: 43,
+                    coordinateSystem: 'utf16-document-normalized',
+                  },
+                ],
+                extractionWarnings: [],
+                educationalMetadata: {
+                  educationalUseOnly: true,
+                  clinicallyValidated: false,
+                  contentOrigin: 'user-supplied',
+                  disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+                },
+              },
+              chunks: [
+                {
+                  id: 'chunk-malformed-1',
+                  documentId: 'doc-malformed-test',
+                  documentHash: 'd'.repeat(64),
+                  chunkHash: 'f'.repeat(64),
+                  chunkIndex: 0,
+                  text: 'Murphy sign indicates focal RUQ tenderness.',
+                  span: {
+                    startOffset: 0,
+                    endOffset: 43,
+                    coordinateSystem: 'utf16-document-normalized',
+                  },
+                  pageStart: 1,
+                  pageEnd: 1,
+                  tokenCount: 6,
+                  specialty: 'Surgery',
+                },
+              ],
+              deduplicated: false,
+              warnings: [],
+              privacyFlags: [],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+      // Return a malformed payload missing required draftId/draftAccessToken
+      return new Response(JSON.stringify({status: 'ok', mode: 'administered'}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const nav = screen.getByRole('navigation', {name: /primary navigation/i});
+      await user.click(within(nav).getByRole('button', {name: /^lab$/i}));
+      await user.click(screen.getByRole('tab', {name: /Assessment Studio/i}));
+
+      // Toggle Authoring Mode and verify explicit security disclosure banner
+      await user.click(screen.getByRole('button', {name: /Authoring \/ Self-Study/i}));
+      expect(await screen.findByText(/not a secure examination workflow/i)).toBeInTheDocument();
+
+      // Switch back to Administered Mode and trigger malformed payload check
+      await user.click(screen.getByRole('button', {name: /Administered Learner Mode/i}));
+      await user.click(screen.getByRole('button', {name: /Load Sample Source Document/i}));
+      expect(await screen.findByText(/Malformed Response Test Doc/i)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', {name: /Generate Mock Draft Items/i}));
+      expect(
+        await screen.findByText(/failed runtime schema validation/i),
+      ).toBeInTheDocument();
     } finally {
       fetchSpy.mockRestore();
     }

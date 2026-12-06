@@ -24,7 +24,16 @@ export interface CreateAttemptInput {
   items: readonly AssessmentItem[];
   negativeMarking?: NegativeMarkingPolicy;
   releaseExplanationsOnSubmit?: boolean;
+  releaseCorrectnessOnSubmit?: boolean;
   now?: () => Date;
+}
+
+export interface LearnerProjectionOptions {
+  /**
+   * 'administered' (default) strips OSCE checklist previews so expected actions are never revealed.
+   * 'practice' permits showing checklist descriptions for self-study drills.
+   */
+  mode?: 'administered' | 'practice';
 }
 
 export interface LearnerAttemptSnapshot {
@@ -49,7 +58,11 @@ export interface LearnerAttemptSnapshot {
  * model answers, and unreleased explanations from any AssessmentItem.
  * Server-administered learner attempts must pass every item through this projection.
  */
-export function toLearnerVisibleItem(item: AssessmentItem): LearnerVisibleAssessmentItem {
+export function toLearnerVisibleItem(
+  item: AssessmentItem,
+  options: LearnerProjectionOptions = {},
+): LearnerVisibleAssessmentItem {
+  const mode = options.mode ?? 'administered';
   if (item.itemType === 'mcq') {
     return LearnerVisibleAssessmentItemSchema.parse({
       id: item.id,
@@ -127,19 +140,26 @@ export function toLearnerVisibleItem(item: AssessmentItem): LearnerVisibleAssess
     candidateInstructions: item.candidateInstructions,
     syntheticScenario: item.syntheticScenario,
     durationMinutes: item.durationMinutes,
-    checklistPreview: item.checklist.map((c) => ({
-      id: c.id,
-      description: c.description,
-    })),
+    ...(mode === 'practice'
+      ? {
+          checklistPreview: item.checklist.map((c) => ({
+            id: c.id,
+            description: c.description,
+          })),
+        }
+      : {}),
   });
 }
 
-export function toLearnerAttemptSnapshot(attempt: AssessmentAttempt): LearnerAttemptSnapshot {
+export function toLearnerAttemptSnapshot(
+  attempt: AssessmentAttempt,
+  options: LearnerProjectionOptions = {},
+): LearnerAttemptSnapshot {
   return {
     id: attempt.id,
     title: attempt.title,
     status: attempt.status,
-    items: attempt.itemSnapshots.map((item) => toLearnerVisibleItem(item)),
+    items: attempt.itemSnapshots.map((item) => toLearnerVisibleItem(item, options)),
     responses: attempt.responses,
     createdAt: attempt.createdAt,
     startedAt: attempt.startedAt,
@@ -175,6 +195,8 @@ export function createAssessmentAttempt(input: CreateAttemptInput): AssessmentAt
     manualEvaluations: [],
     negativeMarking: input.negativeMarking,
     releaseExplanationsOnSubmit: input.releaseExplanationsOnSubmit ?? true,
+    releaseCorrectnessOnSubmit: input.releaseCorrectnessOnSubmit ?? true,
+    evaluationRevisions: [],
     createdAt: now().toISOString(),
     medicallyReviewed: false,
     clinicallyValidated: false,
@@ -289,17 +311,62 @@ export function evaluateAssessmentAttempt(
       `Manual evaluations can only be recorded after submission (current status: "${attempt.status}").`,
     );
   }
+  if (rawEvaluations.length === 0) {
+    throw new Error('At least one manual evaluation entry is required.');
+  }
 
   const validated = rawEvaluations.map((e) => ManualEvaluationInputSchema.parse(e));
-  const mergedMap = new Map<string, ManualEvaluationInput>();
-  for (const existing of attempt.manualEvaluations) {
-    mergedMap.set(existing.itemId, existing);
+  const itemById = new Map(attempt.itemSnapshots.map((i) => [i.id, i]));
+  const existingById = new Map(attempt.manualEvaluations.map((e) => [e.itemId, e]));
+  const seenInRequest = new Set<string>();
+  const newRevisions = [...attempt.evaluationRevisions];
+  const nowIso = now().toISOString();
+
+  // Validate EVERY submitted evaluation upfront (duplicates, item type, revision policy)
+  for (const nextEval of validated) {
+    if (seenInRequest.has(nextEval.itemId)) {
+      throw new Error(
+        `Duplicate manual evaluation submitted for item "${nextEval.itemId}" within a single request.`,
+      );
+    }
+    seenInRequest.add(nextEval.itemId);
+
+    const targetItem = itemById.get(nextEval.itemId);
+    if (!targetItem) {
+      throw new Error(
+        `Manual evaluation references unknown itemId "${nextEval.itemId}" in attempt "${attempt.id}".`,
+      );
+    }
+    if (targetItem.itemType !== nextEval.itemType) {
+      throw new Error(
+        `Manual evaluation type "${nextEval.itemType}" does not match item "${targetItem.id}" type "${targetItem.itemType}".`,
+      );
+    }
+
+    const prior = existingById.get(nextEval.itemId);
+    if (prior) {
+      if (!nextEval.revision?.reason) {
+        throw new Error(
+          `Cannot overwrite existing manual evaluation for item "${nextEval.itemId}" without explicit revision metadata and reason.`,
+        );
+      }
+      newRevisions.push({
+        itemId: nextEval.itemId,
+        evaluatorId: nextEval.evaluatorId,
+        previousEvaluatorId: prior.evaluatorId,
+        reason: nextEval.revision.reason,
+        revisedAt: nextEval.revision.revisedAt ?? nowIso,
+      });
+    }
   }
+
+  const mergedMap = new Map<string, ManualEvaluationInput>(existingById);
   for (const nextEval of validated) {
     mergedMap.set(nextEval.itemId, nextEval);
   }
 
   const mergedEvaluations = Array.from(mergedMap.values());
+  // Score all merged evaluations before returning so invalid criteria never mutate state
   const score = scoreAssessmentAttempt({
     items: attempt.itemSnapshots,
     responses: attempt.responses,
@@ -311,8 +378,9 @@ export function evaluateAssessmentAttempt(
   return AssessmentAttemptSchema.parse({
     ...attempt,
     manualEvaluations: mergedEvaluations,
+    evaluationRevisions: newRevisions,
     status: allGraded ? 'evaluated' : 'submitted',
-    evaluatedAt: allGraded ? now().toISOString() : attempt.evaluatedAt,
+    evaluatedAt: allGraded ? nowIso : attempt.evaluatedAt,
     score,
   });
 }

@@ -1295,5 +1295,129 @@ describe('@medforge/schemas', () => {
         }).success,
       ).toBe(true);
     });
+
+    it('enforces Sprint 3 closeout schema invariants for option labels, normalized text, distractor keys, and OSCE ID collisions', () => {
+      const baseMcq = {
+        id: 'mcq-inv-1',
+        schemaVersion: '1.0.0',
+        itemType: 'mcq' as const,
+        specialty: 'Surgery',
+        topicId: 'biliary',
+        learningObjective: 'Identify Murphy sign.',
+        intendedDifficulty: 'foundational' as const,
+        cognitiveLevel: 'remember' as const,
+        maxMarks: 1,
+        estimatedMinutes: 1.5,
+        contentOrigin: 'synthetic' as const,
+        evidenceVerificationStatus: 'unverified' as const,
+        reviewStatus: 'review-required' as const,
+        medicallyReviewed: false as const,
+        clinicallyValidated: false as const,
+        stem: 'Which sign indicates focal RUQ tenderness?',
+        options: [
+          {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+          {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+          {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+        ],
+        correctOptionId: 'opt-a',
+        correctExplanation: 'Murphy sign is classic for acute cholecystitis.',
+        distractorExplanations: {'opt-b': 'Associated with appendicitis.'},
+        evidenceReferences: [],
+      };
+
+      expect(MCQItemSchema.safeParse(baseMcq).success).toBe(true);
+
+      // Duplicate option label rejected
+      expect(
+        MCQItemSchema.safeParse({
+          ...baseMcq,
+          options: [
+            {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+            {id: 'opt-b', label: 'a', text: 'Psoas sign'},
+            {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+          ],
+        }).success,
+      ).toBe(false);
+
+      // Duplicate normalized option text rejected
+      expect(
+        MCQItemSchema.safeParse({
+          ...baseMcq,
+          options: [
+            {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+            {id: 'opt-b', label: 'B', text: '  murphy   sign! '},
+            {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+          ],
+        }).success,
+      ).toBe(false);
+
+      // Invalid distractorExplanations key (nonexistent or correctOptionId) rejected
+      expect(
+        MCQItemSchema.safeParse({
+          ...baseMcq,
+          distractorExplanations: {'opt-a': 'Should not be in distractorExplanations'},
+        }).success,
+      ).toBe(false);
+      expect(
+        MCQItemSchema.safeParse({
+          ...baseMcq,
+          distractorExplanations: {'opt-missing': 'Does not exist'},
+        }).success,
+      ).toBe(false);
+
+      // Colliding OSCE checklist & globalRatingCriteria IDs rejected
+      expect(
+        OSCEStationSchema.safeParse({
+          id: 'osce-collide-1',
+          schemaVersion: '1.0.0',
+          itemType: 'osce',
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          learningObjective: 'Perform RUQ exam.',
+          intendedDifficulty: 'intermediate',
+          cognitiveLevel: 'apply',
+          maxMarks: 4,
+          estimatedMinutes: 8,
+          contentOrigin: 'synthetic',
+          evidenceVerificationStatus: 'unverified',
+          reviewStatus: 'review-required',
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+          title: 'RUQ Exam',
+          candidateInstructions: 'Examine quadrant.',
+          syntheticScenario: 'Simulated case.',
+          examinerInstructions: 'Observe.',
+          checklist: [
+            {
+              id: 'shared-id',
+              description: 'Checks comfort',
+              maxMarks: 2,
+              required: true,
+              evidenceReferences: [],
+            },
+          ],
+          markingRubric: {
+            id: 'rubric-collide',
+            totalMaxPoints: 4,
+            criteria: [
+              {id: 'c-1', description: 'Checklist', maxPoints: 2, partialCreditAllowed: false, requiredConcepts: [], evidenceReferences: []},
+              {id: 'c-2', description: 'Global', maxPoints: 2, partialCreditAllowed: true, requiredConcepts: [], evidenceReferences: []},
+            ],
+          },
+          globalRatingCriteria: [
+            {
+              id: 'shared-id',
+              label: 'Global',
+              description: 'Colliding ID',
+              scaleMin: 0,
+              scaleMax: 4,
+              weightMarks: 2,
+            },
+          ],
+          criticalActionIds: ['shared-id'],
+          evidenceReferences: [],
+        }).success,
+      ).toBe(false);
+    });
   });
 });
