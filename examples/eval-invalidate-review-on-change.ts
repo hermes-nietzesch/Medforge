@@ -26,10 +26,11 @@ const syntheticFixtureReview = submitHumanReviewDecision({
   now: () => new Date('2026-04-12T00:00:00Z'),
 });
 
-const afterEdit = evaluateReviewValidityForContent(
-  syntheticFixtureReview,
-  'v2-modified-content-hash',
-);
+const afterEdit = evaluateReviewValidityForContent(syntheticFixtureReview, {
+  artifactId: 'eval-im-001',
+  artifactKind: 'evaluation-case',
+  contentVersionFingerprint: 'v2-modified-content-hash',
+});
 
 console.log(
   JSON.stringify(

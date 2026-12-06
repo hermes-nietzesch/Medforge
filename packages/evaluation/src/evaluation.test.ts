@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {computeItemContentVersion} from '@medforge/adaptive';
 import {
   buildEvidencePageFields,
   ingestTextDocument,
@@ -17,6 +16,7 @@ import {
 import {describe, expect, it} from 'vitest';
 import {
   checkAssessmentReviewValidity,
+  computeComprehensiveAssessmentFingerprint,
   computeEvaluationMetric,
   createPendingHumanReviewTemplate,
   createReferenceEvaluationDataset,
@@ -31,6 +31,7 @@ import {
   formatEvaluationReportCsv,
   formatEvaluationReportJson,
   formatEvaluationReportMarkdown,
+  mapEvaluationTaskToProviderTask,
   runFullOfflineEvaluationSuite,
   runHallucinationAbstentionSuite,
   runProviderEvaluation,
@@ -397,10 +398,10 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
   });
 
   describe('Human medical-review workflow & invalidation on content change', () => {
-    it('blocks learners, maintainers, and synthetic fixtures from granting medical review status and invalidates on edit', () => {
-      const {items} = createFixtureAssessmentItems();
+    it('treats local submissions as unverified, rejects invalid criteria, verifies artifact identity, and invalidates on explanation/evidence edits', () => {
+      const {doc, items} = createFixtureAssessmentItems();
       const mcq = items.find((i) => i.itemType === 'mcq')!;
-      const fingerprintV1 = computeItemContentVersion(mcq);
+      const fingerprintV1 = computeComprehensiveAssessmentFingerprint(mcq, [doc]);
 
       const pending = createPendingHumanReviewTemplate({
         reviewId: 'rev-pending-001',
@@ -410,6 +411,7 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
         now: () => new Date('2026-04-12T10:00:00Z'),
       });
       expect(pending.state).toBe('awaiting-educator-review');
+      expect(pending.verificationLevel).toBe('template');
       expect(pending.grantsMedicalReviewStatus).toBe(false);
 
       const allPassCriteria = DEFAULT_EDUCATOR_REVIEW_CRITERIA.map((c) => ({
@@ -417,6 +419,7 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
         verdict: 'pass' as const,
       }));
 
+      // Learner and maintainer roles rejected for reviewed-by-educator
       expect(() =>
         submitHumanReviewDecision({
           reviewId: 'rev-learner-001',
@@ -445,33 +448,115 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
         }),
       ).toThrow(/not authorized/i);
 
-      const syntheticReview = submitHumanReviewDecision({
-        reviewId: 'rev-synth-001',
+      // Missing mandatory criteria rejected
+      expect(() =>
+        submitHumanReviewDecision({
+          reviewId: 'rev-incomplete-001',
+          artifactId: mcq.id,
+          artifactKind: 'mcq',
+          contentVersionFingerprint: fingerprintV1,
+          targetState: 'reviewed-by-educator',
+          reviewerRole: 'medical-educator',
+          reviewerIdentity: 'dr-example',
+          criterionVerdicts: allPassCriteria.slice(0, 2),
+          writtenFeedback: 'Incomplete criteria.',
+        }),
+      ).toThrow(/Missing mandatory review criterion/i);
+
+      // Duplicate criteria rejected
+      expect(() =>
+        submitHumanReviewDecision({
+          reviewId: 'rev-dup-001',
+          artifactId: mcq.id,
+          artifactKind: 'mcq',
+          contentVersionFingerprint: fingerprintV1,
+          targetState: 'reviewed-by-educator',
+          reviewerRole: 'medical-educator',
+          reviewerIdentity: 'dr-example',
+          criterionVerdicts: [...allPassCriteria, allPassCriteria[0]!],
+          writtenFeedback: 'Duplicate criteria.',
+        }),
+      ).toThrow(/Duplicate review criterion/i);
+
+      // Pending criterion in completed decision rejected
+      expect(() =>
+        submitHumanReviewDecision({
+          reviewId: 'rev-pending-crit-001',
+          artifactId: mcq.id,
+          artifactKind: 'mcq',
+          contentVersionFingerprint: fingerprintV1,
+          targetState: 'reviewed-by-educator',
+          reviewerRole: 'medical-educator',
+          reviewerIdentity: 'dr-example',
+          criterionVerdicts: allPassCriteria.map((c, idx) =>
+            idx === 0 ? {...c, verdict: 'pending' as const} : c,
+          ),
+          writtenFeedback: 'Pending criterion.',
+        }),
+      ).toThrow(/cannot contain pending criteria/i);
+
+      // Conflicting state vs verdicts rejected
+      expect(() =>
+        submitHumanReviewDecision({
+          reviewId: 'rev-conflict-001',
+          artifactId: mcq.id,
+          artifactKind: 'mcq',
+          contentVersionFingerprint: fingerprintV1,
+          targetState: 'reviewed-by-educator',
+          reviewerRole: 'medical-educator',
+          reviewerIdentity: 'dr-example',
+          criterionVerdicts: allPassCriteria.map((c, idx) =>
+            idx === 0 ? {...c, verdict: 'fail' as const} : c,
+          ),
+          writtenFeedback: 'Conflicting decision.',
+        }),
+      ).toThrow(/Conflicting review submission/i);
+
+      // Local submission with caller-supplied medical-educator role does NOT grant authoritative status
+      const localSubmission = submitHumanReviewDecision({
+        reviewId: 'rev-local-001',
         artifactId: mcq.id,
         artifactKind: 'mcq',
         contentVersionFingerprint: fingerprintV1,
         targetState: 'reviewed-by-educator',
         reviewerRole: 'medical-educator',
-        reviewerIdentity: 'SYNTHETIC_TEST_EDUCATOR',
-        isSyntheticFixture: true,
+        reviewerIdentity: 'caller-supplied-educator',
         criterionVerdicts: allPassCriteria,
-        writtenFeedback: 'Synthetic software workflow test fixture only.',
+        writtenFeedback: 'Locally constructed submission awaiting independent verification.',
         now: () => new Date('2026-04-12T10:05:00Z'),
       });
-      expect(syntheticReview.grantsMedicalReviewStatus).toBe(false);
-      expect(syntheticReview.isSyntheticFixture).toBe(true);
+      expect(localSubmission.verificationLevel).toBe('local-unverified-submission');
+      expect(localSubmission.grantsMedicalReviewStatus).toBe(false);
 
-      const modifiedMcq = {
+      // Explanation edit invalidates comprehensive fingerprint
+      const editedExplanationMcq = {
         ...mcq,
-        stem: `${mcq.stem} (Edited stem text)`,
+        correctExplanation: `${mcq.correctExplanation} (Modified explanation)`,
       };
-      const validityCheck = checkAssessmentReviewValidity(syntheticReview, modifiedMcq);
-      expect(validityCheck.stillValid).toBe(false);
-      expect(validityCheck.updatedRecord.state).toBe('superseded');
-      expect(validityCheck.updatedRecord.grantsMedicalReviewStatus).toBe(false);
-      expect(validityCheck.reason).toContain('superseded');
+      const explanationCheck = checkAssessmentReviewValidity(
+        localSubmission,
+        editedExplanationMcq,
+        [doc],
+      );
+      expect(explanationCheck.stillValid).toBe(false);
+      expect(explanationCheck.updatedRecord.state).toBe('superseded');
+      expect(explanationCheck.updatedRecord.grantsMedicalReviewStatus).toBe(false);
 
-      const unchanged = evaluateReviewValidityForContent(syntheticReview, fingerprintV1);
+      // Artifact identity mismatch invalidates review even if fingerprint matched
+      const wrongArtifact = evaluateReviewValidityForContent(localSubmission, {
+        artifactId: 'different-artifact-id',
+        artifactKind: 'mcq',
+        contentVersionFingerprint: fingerprintV1,
+      });
+      expect(wrongArtifact.stillValid).toBe(false);
+      expect(wrongArtifact.reason).toContain('Artifact identity mismatch');
+
+      // Matching identity + fingerprint remains valid
+      const unchanged = evaluateReviewValidityForContent(localSubmission, {
+        artifactId: mcq.id,
+        artifactKind: 'mcq',
+        contentVersionFingerprint: fingerprintV1,
+      });
       expect(unchanged.stillValid).toBe(true);
     });
   });
@@ -498,7 +583,12 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
   });
 
   describe('Provider comparison runner (offline-only, zero billable calls)', () => {
-    it('runs MockAIProvider offline and marks live providers not-run with null latency/token/cost', async () => {
+    it('maps assessment tasks to dedicated provider contracts and reports null for unexecuted evidence/abstention checks', async () => {
+      expect(mapEvaluationTaskToProviderTask('mcq-quality')).toBe('assessment-mcq-generation');
+      expect(mapEvaluationTaskToProviderTask('seq-rubric')).toBe('assessment-seq-generation');
+      expect(mapEvaluationTaskToProviderTask('osce-station')).toBe('assessment-osce-generation');
+      expect(mapEvaluationTaskToProviderTask('claim-verification')).toBe('knowledge-extraction');
+
       const dataset = createReferenceEvaluationDataset();
       const subset = dataset.cases.slice(0, 5);
       const summary = await runProviderEvaluation({
@@ -509,16 +599,25 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
       });
 
       expect(summary.liveBillableRequestsMade).toBe(0);
-      expect(summary.executedRequestsTotal).toBe(5);
+      expect(summary.plannedExecutableRequestsTotal).toBe(5);
+      expect(summary.plannedLiveRequestsTotal).toBe(15);
+      expect(summary.attemptedRequestsTotal).toBe(5);
+      expect(summary.succeededRequestsTotal).toBe(5);
+      expect(summary.failedRequestsTotal).toBe(0);
 
       const mockRun = summary.records.find((r) => r.providerId === 'mock')!;
       expect(mockRun.status).toBe('executed-mock');
       expect(mockRun.validStructuredOutputs).toBe(5);
+      expect(mockRun.evidenceVerifiedCount).toBeNull();
+      expect(mockRun.appropriateAbstentions).toBeNull();
+      expect(mockRun.latencyMsMeasured).not.toBeNull();
       expect(mockRun.costUsdIncurred).toBe(0);
 
       for (const liveId of ['anthropic', 'openai', 'gemini'] as const) {
         const rec = summary.records.find((r) => r.providerId === liveId)!;
         expect(rec.status).toBe('not-run');
+        expect(rec.evidenceVerifiedCount).toBeNull();
+        expect(rec.appropriateAbstentions).toBeNull();
         expect(rec.latencyMsMeasured).toBeNull();
         expect(rec.tokenUsageTotal).toBeNull();
         expect(rec.costUsdIncurred).toBeNull();
@@ -526,7 +625,7 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
       }
     });
 
-    it('supports dryRun planning and enforces maxRequestsBudget', async () => {
+    it('supports dryRun planning, validates provider selections, and enforces maxRequestsBudget', async () => {
       const dataset = createReferenceEvaluationDataset();
       const drySummary = await runProviderEvaluation({
         cases: dataset.cases.slice(0, 4),
@@ -534,8 +633,18 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
         dryRun: true,
         maxRequestsBudget: 10,
       });
-      expect(drySummary.executedRequestsTotal).toBe(0);
+      expect(drySummary.attemptedRequestsTotal).toBe(0);
+      expect(drySummary.plannedExecutableRequestsTotal).toBe(4);
+      expect(drySummary.plannedLiveRequestsTotal).toBe(12);
       expect(drySummary.records.every((r) => r.status === 'dry-run')).toBe(true);
+
+      await expect(
+        runProviderEvaluation({
+          providers: ['mock', 'mock'],
+          cases: dataset.cases.slice(0, 2),
+          datasetVersion: dataset.datasetVersion,
+        }),
+      ).rejects.toThrow(/Duplicate provider selection/i);
 
       await expect(
         runProviderEvaluation({
@@ -573,25 +682,37 @@ describe('@medforge/evaluation — medical & educational evaluation engine', () 
       ).toThrow(/cannot exceed denominator/i);
     });
 
-    it('produces deterministic JSON, Markdown, and CSV reports for fixed inputs', async () => {
+    it('separates structural checks from executed deterministic checks and produces reproducible reports with injected clock', async () => {
       const opts = {
         reportId: 'repro-report-001',
         commitSha: 'c7c986a6ff6f9e7030c4fc7c2255066c4bc17fcb',
         generatedAt: '2026-04-12T12:00:00Z',
+        measureMockLatency: false,
         executionEnvironment: 'node-test-offline',
       };
       const r1 = await runFullOfflineEvaluationSuite(opts);
       const r2 = await runFullOfflineEvaluationSuite(opts);
 
       expect(formatEvaluationReportJson(r1)).toBe(formatEvaluationReportJson(r2));
+      expect(r1.datasetCaseCount).toBe(64);
+      expect(r1.structuralChecksCount).toBe(2);
+      expect(r1.structuralChecksPassed).toBe(2);
+      expect(r1.evaluatedCaseCount).toBe(13);
+      expect(r1.passedCount + r1.failedCount).toBe(r1.evaluatedCaseCount);
       expect(r1.medicallyReviewed).toBe(false);
       expect(r1.clinicallyValidated).toBe(false);
       expect(r1.humanLearningEfficacyProven).toBe(false);
       expect(r1.notRunCount).toBe(3);
 
+      // Default run without generatedAt uses actual runtime clock
+      const runtimeReport = await runFullOfflineEvaluationSuite({reportId: 'runtime-clock-001'});
+      expect(runtimeReport.generatedAt).not.toBe('2026-04-12T00:00:00Z');
+      expect(Date.parse(runtimeReport.generatedAt)).toBeGreaterThan(0);
+
       const md = formatEvaluationReportMarkdown(r1);
       expect(md).toContain('# MedForge Offline Evaluation Report (repro-report-001)');
       expect(md).toContain('N/A (0/0)');
+      expect(md).toContain('not-executed');
 
       const csv = formatEvaluationReportCsv(r1);
       expect(csv).toContain('metric_id,name,scope,numerator,denominator,rate');

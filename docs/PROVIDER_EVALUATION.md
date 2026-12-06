@@ -5,9 +5,10 @@
 ## 1. Runner Design (`packages/evaluation/src/providerEvaluation.ts`)
 
 `runProviderEvaluation({ providers, cases, datasetVersion, promptVersion, dryRun, maxRequestsBudget })` supports:
-- **`mock` (`MockAIProvider`):** Executes offline, verifying `AIProviderResponseSchema` structured output compliance across evaluation cases with zero network calls and `$0.0000` cost.
-- **`anthropic`, `openai`, `gemini`:** Explicitly recorded with `executionMode: "live"`, `status: "not-run"` (or `"dry-run"`), `evaluatedCases: 0`, `latencyMsMeasured: null`, `tokenUsageTotal: null`, `costUsdIncurred: null`, and a human-readable `notRunReason`.
-- **Dry-run & Budget Caps:** Passing `dryRun: true` computes planned request counts without executing requests; `maxRequestsBudget` rejects runs exceeding the configured ceiling.
+- **Provider validation & task mapping:** Validates provider selections (rejecting empty, unsupported, or duplicate provider IDs) and maps assessment evaluation tasks (`mcq-quality` -> `assessment-mcq-generation`, `seq-rubric` -> `assessment-seq-generation`, `osce-station` -> `assessment-osce-generation`, `claim-verification`/`evidence-attribution` -> `knowledge-extraction`, `educational-sequencing` -> `study-plan`).
+- **`mock` (`MockAIProvider`):** Executes offline, measuring actual elapsed latency (or `null` when latency measurement is disabled for byte-identical tests) and verifying generic `AIProviderResponseSchema` contract compliance with `$0.0000` cost. Unexecuted evidence verification and abstention scoring are explicitly reported as `null` (`not-executed`), never `0`.
+- **`anthropic`, `openai`, `gemini`:** Explicitly recorded with `executionMode: "live"`, `status: "not-run"` (or `"dry-run"`), `evaluatedCases: 0`, `evidenceVerifiedCount: null`, `appropriateAbstentions: null`, `latencyMsMeasured: null`, `tokenUsageTotal: null`, `costUsdIncurred: null`, and a human-readable `notRunReason`.
+- **Separated Request Accounting & Budget Caps:** Reports `plannedExecutableRequestsTotal` separately from `plannedLiveRequestsTotal`, accounts for both succeeded and failed attempts (`attemptedRequestsTotal`, `succeededRequestsTotal`, `failedRequestsTotal`), and enforces `maxRequestsBudget` against planned executable requests.
 
 ## 2. Why Live Benchmarks Are Not Fabricated
 

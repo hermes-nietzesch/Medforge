@@ -44,13 +44,22 @@ const MAX_LAB_UPLOAD_BYTES = 2 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = ['.txt', '.md', '.markdown', '.pdf'];
 
 const SYNTHETIC_SAMPLE_MARKDOWN = [
-  '# Acute Cholecystitis Study Outline',
+  '# Acute Cholecystitis Study Outline (Provisional Synthetic Educational Sample)',
   '',
-  '## Clinical Presentation',
-  'Murphy sign presents with focal right upper quadrant tenderness and inspiratory arrest during palpation.',
+  '## Pathophysiology of Cystic Duct Obstruction',
+  'Cystic duct obstruction by an impacted gallstone elevates intraluminal gallbladder pressure and initiates acute mucosal inflammation. Persistent biliary outflow obstruction impairs venous and lymphatic drainage across the gallbladder wall, promoting progressive edema, local ischemia, and release of inflammatory mediators such as prostaglandins and lysolecithin. Over time, secondary bacterial colonization with enteric organisms such as Escherichia coli, Klebsiella, or Enterococcus may complicate the initially sterile inflammatory cascade. Provisional synthetic educational note only — not medically reviewed or clinically validated.',
   '',
-  '## Investigation Principles',
-  'Right upper quadrant ultrasound evaluates gallbladder wall thickening (> 3 mm), pericholecystic fluid, and gallstones.',
+  '## Clinical Presentation and Murphy Sign',
+  'Murphy sign presents with focal right upper quadrant tenderness and abrupt inspiratory arrest during deep subcostal palpation. Patients in textbook presentations typically describe steady, severe right upper quadrant or epigastric pain lasting longer than six hours that may radiate toward the right scapula or interscapular region, frequently accompanied by fever, nausea, anorexia, and vomiting. Careful history distinguishes sustained inflammatory pain from transient self-limited biliary colic and screens for red-flag features of ascending cholangitis or perforation. Provisional synthetic educational note only — not medically reviewed.',
+  '',
+  '## Ultrasound Investigation Principles',
+  'Right upper quadrant ultrasonography evaluates gallbladder wall thickening exceeding 3 mm, pericholecystic fluid, gallstones, and a sonographic Murphy sign. Ultrasonography is widely taught as the first-line non-invasive imaging modality because it avoids ionizing radiation, rapidly identifies cholelithiasis and impacted neck stones, and assesses common bile duct caliber for concurrent choledocholithiasis. When ultrasound findings remain equivocal despite strong clinical suspicion, hepatobiliary iminodiacetic acid (HIDA) cholescintigraphy may demonstrate non-visualization of the gallbladder due to cystic duct occlusion. Provisional educational note.',
+  '',
+  '## Laboratory Findings and Differential Diagnosis',
+  'Acute cholecystitis commonly features peripheral leukocytosis with mild elevation of alkaline phosphatase or serum bilirubin, whereas marked hyperbilirubinemia warrants evaluation for common bile duct obstruction. Mild transaminase elevations can occur from adjacent hepatic parenchymal inflammation, while significant amylase or lipase elevation points toward concurrent gallstone pancreatitis. Structured differential reasoning also considers acute cholangitis, peptic ulcer disease, acute hepatitis, right lower lobe pneumonia, and myocardial ischemia in atypical presentations. Provisional synthetic educational note only.',
+  '',
+  '## Initial Management and Surgical Principles',
+  'Initial supportive management includes intravenous crystalloid hydration, analgesia, appropriate antimicrobial therapy, and timely laparoscopic cholecystectomy. Early surgical source control during the index presentation is widely discussed in surgical education to reduce recurrent biliary episodes and length of stay, while percutaneous cholecystostomy drainage is reserved for critically ill patients who are unsuitable for operative intervention. Intraoperative anatomical safety emphasizes achieving the critical view of safety within the hepatocystic triangle prior to clipping or dividing ductal structures. Provisional synthetic educational note only.',
 ].join('\n');
 
 const ACCENT_MAP: Record<

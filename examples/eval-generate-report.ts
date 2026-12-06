@@ -12,7 +12,6 @@ import {
 const report = await runFullOfflineEvaluationSuite({
   reportId: 'medforge-offline-eval-cli',
   commitSha: process.env.GITHUB_SHA ?? 'local-working-tree',
-  generatedAt: '2026-04-12T00:00:00Z',
 });
 
 const markdown = formatEvaluationReportMarkdown(report);
@@ -24,6 +23,10 @@ console.log(
       example: 'eval-generate-report',
       reportId: report.reportId,
       datasetVersion: report.datasetVersion,
+      generatedAt: report.generatedAt,
+      datasetCaseCount: report.datasetCaseCount,
+      structuralChecksCount: report.structuralChecksCount,
+      structuralChecksPassed: report.structuralChecksPassed,
       evaluatedCaseCount: report.evaluatedCaseCount,
       passedCount: report.passedCount,
       failedCount: report.failedCount,

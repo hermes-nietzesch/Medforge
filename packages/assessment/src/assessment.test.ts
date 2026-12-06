@@ -27,6 +27,7 @@ import {
   generateAssessmentFeedback,
   generateAssessmentItemsOffline,
   InMemoryQuestionBank,
+  normalizeQuestionText,
   projectAttemptResults,
   recordAssessmentResponse,
   runSyntheticAssessmentQualityBenchmark,
@@ -862,5 +863,42 @@ describe('@medforge/assessment deterministic engine', () => {
     const learnerAfterEval = projectAttemptResults(evaluatedOnce, {role: 'learner'});
     expect(JSON.stringify(learnerAfterEval)).not.toContain('INTERNAL_EXAMINER_ONLY_NOTE');
     expect(JSON.stringify(learnerAfterEval)).toContain('LEARNER_VISIBLE_NOTE');
+  });
+
+  it('prevents duplicate normalized SEQ prompts and returns explicit partial fulfillment when source claims are limited', () => {
+    const singleNote = ingestTextDocument({
+      rawText:
+        'Murphy sign presents with focal right upper quadrant tenderness and inspiratory arrest during palpation.',
+      title: 'Single-Concept Note',
+      specialty: 'Surgery',
+    });
+    const doc = singleNote.document!;
+    const chunks = singleNote.chunks;
+    const ko = buildDeterministicKnowledgeObject({
+      document: doc,
+      chunks,
+      title: 'Single-Concept KO',
+      specialty: 'Surgery',
+    });
+
+    const seqRes = generateAssessmentItemsOffline({
+      itemType: 'seq',
+      documents: [doc],
+      chunks,
+      knowledgeObjects: [ko],
+      specialty: 'Surgery',
+      topicId: 'topic-cholecystitis',
+      count: 3,
+      seed: 'seq-dedup-test',
+    });
+
+    expect(seqRes.status).toBe('ok');
+    expect(seqRes.fulfillmentStatus).toBe('partial');
+    expect(seqRes.code).toBe('GENERATED_OFFLINE_PARTIAL');
+    expect(seqRes.items.length).toBeLessThan(3);
+    const normalizedPrompts = seqRes.items.map((i) =>
+      i.itemType === 'seq' ? normalizeQuestionText(i.prompt) : '',
+    );
+    expect(new Set(normalizedPrompts).size).toBe(normalizedPrompts.length);
   });
 });

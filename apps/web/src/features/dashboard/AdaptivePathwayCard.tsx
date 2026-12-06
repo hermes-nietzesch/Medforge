@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {ASSESSMENT_SCHEMA_VERSION, DEFAULT_EDUCATIONAL_DISCLAIMER, MCQItem} from '@medforge/schemas';
 import {
+  AssessmentAttemptResultsResponse,
   createPracticeAttemptApi,
   CreatedServerAttemptResponse,
   submitAssessmentAttemptApi,
@@ -111,6 +112,8 @@ export const AdaptivePathwayCard = () => {
 
   const [activeAttempt, setActiveAttempt] = useState<CreatedServerAttemptResponse | null>(null);
   const [selectedOptionId, setSelectedOptionId] = useState<string>('');
+  const [lastPracticeResult, setLastPracticeResult] =
+    useState<AssessmentAttemptResultsResponse | null>(null);
   const [reviewQuality, setReviewQuality] = useState<number>(4);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -246,6 +249,7 @@ export const AdaptivePathwayCard = () => {
       if (reqIdRef.current !== reqId) return;
       setActiveAttempt(createdAttempt);
       setSelectedOptionId('');
+      setLastPracticeResult(null);
     } catch (err) {
       handleRequestError(err, reqId, 'Unable to start practice check.');
     } finally {
@@ -260,7 +264,7 @@ export const AdaptivePathwayCard = () => {
 
     const {controller, reqId} = beginRequest();
     try {
-      await submitAssessmentAttemptApi(
+      const submittedResults = await submitAssessmentAttemptApi(
         activeAttempt.attemptId,
         activeAttempt.learnerAccessToken,
         [
@@ -293,6 +297,7 @@ export const AdaptivePathwayCard = () => {
 
       setSession({...session, state: updated.state, snapshot: updated.snapshot});
       setRecsData(refreshedRecs);
+      setLastPracticeResult(submittedResults);
       setActiveAttempt(null);
       setSelectedOptionId('');
     } catch (err) {
@@ -359,6 +364,7 @@ export const AdaptivePathwayCard = () => {
     if (!session) return;
     const current = session;
     setActiveAttempt(null);
+    setLastPracticeResult(null);
     setShowStudyActivity(false);
     clearSession();
     setErrorMsg(null);
@@ -609,6 +615,60 @@ export const AdaptivePathwayCard = () => {
               >
                 Submit & Update Mastery
               </button>
+            </div>
+          )}
+
+          {/* Preserved Inline Practice Check Feedback */}
+          {lastPracticeResult && !activeAttempt && (
+            <div
+              data-testid="adaptive-practice-feedback"
+              className="rounded-2xl bg-surface-container-high border border-emerald-500/30 p-4 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                  Practice Check Results &amp; Feedback
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setLastPracticeResult(null)}
+                  className="text-[11px] text-on-surface-variant hover:text-white"
+                  aria-label="Dismiss practice check feedback"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <p className="text-xs font-semibold text-white">
+                Score: {lastPracticeResult.score.marksAwarded ?? 0}/
+                {lastPracticeResult.score.totalMarksAvailable} marks
+                {lastPracticeResult.score.finalScorePercent !== null
+                  ? ` (${Math.round(lastPracticeResult.score.finalScorePercent)}%)`
+                  : ''}
+              </p>
+              {lastPracticeResult.releasedExplanations[0]?.correctExplanation && (
+                <p className="text-xs text-on-surface-variant">
+                  <span className="font-semibold text-white">Explanation: </span>
+                  {lastPracticeResult.releasedExplanations[0].correctExplanation}
+                </p>
+              )}
+              {lastPracticeResult.feedback.factualResults.itemFeedback[0]?.evidenceExcerpts &&
+              lastPracticeResult.feedback.factualResults.itemFeedback[0].evidenceExcerpts.length >
+                0 ? (
+                <p className="text-[11px] text-emerald-200">
+                  Source Excerpt:{' '}
+                  {
+                    lastPracticeResult.feedback.factualResults.itemFeedback[0].evidenceExcerpts[0]
+                      .excerpt
+                  }
+                </p>
+              ) : (
+                <p className="text-[11px] text-amber-200">
+                  Evidence Status: Synthetic demo check (no external source excerpt attached).
+                </p>
+              )}
+              <p className="text-[10px] text-on-surface-variant italic">
+                Provisional educational demo — medicallyReviewed: false, clinicallyValidated: false.
+                Review the updated recommendation above for your next learning step.
+              </p>
             </div>
           )}
 

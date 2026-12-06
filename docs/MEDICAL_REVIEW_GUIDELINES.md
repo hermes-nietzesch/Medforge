@@ -2,21 +2,22 @@
 
 > **Important:** Automated checks and AI reviewers **never** replace independent human medical educators. As of Sprint 5, **zero** external human medical-educator reviews have been completed (`0/64` dataset cases reviewed).
 
-## 1. Role Separation & Authorization Rules
+## 1. Role Separation, Non-Authority & Verification Levels
 
 Enforced in `packages/evaluation/src/reviewWorkflow.ts`:
 
-| Role | Can Assign `reviewed-by-educator`? | Grants `grantsMedicalReviewStatus`? |
-| --- | --- | --- |
-| `learner` | **No** (throws authorization error) | Never (`false`) |
-| `maintainer` | **No** (throws authorization error) | Never (`false`) |
-| `medical-educator` (synthetic fixture) | Allowed for workflow testing only | **Never (`false`)** when `isSyntheticFixture: true` |
-| `medical-educator` / `subject-matter-expert` (genuine) | Yes | Only when all criteria are `pass` or `not-applicable` |
+A caller-supplied role string (`medical-educator` or `subject-matter-expert`) does **not** authenticate a medical educator in local software calls. MedForge explicitly separates three `verificationLevel` states:
 
-## 2. Content-Version Binding & Automatic Invalidation
+1. `template` — Blank pending review template (`createPendingHumanReviewTemplate`), `grantsMedicalReviewStatus: false`.
+2. `local-unverified-submission` — Locally constructed submission (`submitHumanReviewDecision`). Rejects `learner`/`maintainer` roles, rejects missing/duplicate/pending/conflicting criteria, and **always sets `grantsMedicalReviewStatus: false`** until independently verified outside local caller inputs.
+3. `independently-verified-review` — Reserved exclusively for genuine, independently authenticated external medical-educator reviews (zero completed in Sprint 5).
 
-Every `HumanReviewRecord` is cryptographically bound to `contentVersionFingerprint` (for assessments, computed via `computeItemContentVersion`).
-- Calling `evaluateReviewValidityForContent` or `checkAssessmentReviewValidity` after any material edit immediately transitions the prior review to `state: "superseded"`, sets `grantsMedicalReviewStatus: false`, and records an explicit `invalidationReason`.
+Synthetic review fixtures (`isSyntheticFixture: true`) **never** grant genuine `medicallyReviewed` status.
+
+## 2. Comprehensive Content-Version Binding, Artifact Identity & Automatic Invalidation
+
+Every `HumanReviewRecord` is cryptographically bound to both **artifact identity (`artifactId`, `artifactKind`)** and a comprehensive SHA-256 medical-content fingerprint (`computeComprehensiveAssessmentFingerprint`) covering question stems/prompts, options, answer keys, explanations, distractor explanations, rubrics/scoring semantics, evidence references, and referenced source document hashes.
+- Calling `evaluateReviewValidityForContent` or `checkAssessmentReviewValidity` verifies artifact identity **and** content fingerprint; any mismatch or meaningful edit immediately transitions the prior review to `state: "superseded"`, sets `grantsMedicalReviewStatus: false`, and records an explicit `invalidationReason`.
 - Edited content **never** inherits prior educator approval automatically.
 
 ## 3. Default Educator Review Criteria (`DEFAULT_EDUCATOR_REVIEW_CRITERIA`)

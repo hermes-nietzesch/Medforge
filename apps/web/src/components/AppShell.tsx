@@ -29,7 +29,7 @@ export const AppShell = ({
       <TopBar title={title} subtitle={subtitle} />
       <PrototypeBanner />
 
-      <main className="relative">{children}</main>
+      <main className="relative pb-[calc(7.5rem+env(safe-area-inset-bottom))]">{children}</main>
 
       <BottomNav activeScreen={activeScreen} setScreen={onSelectScreen} />
     </div>

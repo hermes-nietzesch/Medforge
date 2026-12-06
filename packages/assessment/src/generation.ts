@@ -28,7 +28,7 @@ import {
   SEQItemSchema,
   SourceDocument,
 } from '@medforge/schemas';
-import {seededShuffle} from './utils.js';
+import {normalizeQuestionText, seededShuffle} from './utils.js';
 import {validateAssessmentItem} from './validation.js';
 
 export interface OfflineAssessmentGenerationInput {
@@ -319,9 +319,32 @@ export function generateAssessmentItemsOffline(
     }
 
     const sourceClaims = seededShuffle(verifiedClaims, `${seed}:seq`);
-    for (let idx = 0; idx < count; idx += 1) {
-      const obj = objectives[idx % Math.max(1, objectives.length)];
-      const selectedClaims = sourceClaims.slice(0, Math.min(2, sourceClaims.length));
+    const seenNormalizedPrompts = new Set<string>();
+    const maxCandidates =
+      objectives.length > 0 ? Math.min(count, objectives.length) : Math.min(count, sourceClaims.length);
+
+    for (let idx = 0; idx < maxCandidates; idx += 1) {
+      const obj = objectives.length > 0 ? objectives[idx] : undefined;
+      const selectedClaims =
+        sourceClaims.length > 0
+          ? objectives.length > 0
+            ? sourceClaims.slice(0, Math.min(2, sourceClaims.length))
+            : [sourceClaims[idx]]
+          : [];
+
+      const promptText = obj
+        ? `Structured short-answer prompt: ${obj.description} Reference key points from the ingested educational text.`
+        : `Summarize key principles from "${input.documents[0]?.metadata.title ?? input.topicId}" addressing ${selectedClaims[0].category} (concept: ${selectedClaims[0].conceptId ?? `claim-${idx + 1}`}).`;
+
+      const normalizedPrompt = normalizeQuestionText(promptText);
+      if (seenNormalizedPrompts.has(normalizedPrompt)) {
+        warnings.push(
+          `Skipped duplicate normalized SEQ prompt for candidate index ${idx + 1}.`,
+        );
+        continue;
+      }
+      seenNormalizedPrompts.add(normalizedPrompt);
+
       const criteria =
         selectedClaims.length > 0
           ? selectedClaims.map((claim, cIdx) => ({
@@ -349,7 +372,7 @@ export function generateAssessmentItemsOffline(
       const hasEvidence = evidenceRefs.length > 0;
 
       const seqItem = SEQItemSchema.parse({
-        id: `gen-seq-${sha256Hex(`${seed}:seq:${idx}:${obj?.id ?? input.topicId}`).slice(0, 12)}`,
+        id: `gen-seq-${sha256Hex(`${seed}:seq:${idx}:${obj?.id ?? selectedClaims[0]?.id ?? input.topicId}`).slice(0, 12)}`,
         schemaVersion: ASSESSMENT_SCHEMA_VERSION,
         itemType: 'seq',
         specialty: obj?.specialty ?? input.specialty,
@@ -368,9 +391,7 @@ export function generateAssessmentItemsOffline(
         medicallyReviewed: false,
         clinicallyValidated: false,
         disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
-        prompt: obj
-          ? `Structured short-answer prompt: ${obj.description} Reference key points from the ingested educational text.`
-          : `Summarize key principles from "${input.documents[0]?.metadata.title ?? input.topicId}" addressing ${selectedClaims.map((c) => c.category).join(', ')}.`,
+        prompt: promptText,
         expectedAnswerOutline:
           selectedClaims.length > 0
             ? selectedClaims.map((c, i) => `${i + 1}. ${c.claimText}`).join('\n')
@@ -392,10 +413,37 @@ export function generateAssessmentItemsOffline(
       validations.push(validation);
     }
 
+    if (items.length === 0) {
+      return AssessmentGenerationResultSchema.parse({
+        status: 'insufficient_source_material',
+        code: 'INSUFFICIENT_DISTINCT_SEQ_PROMPTS',
+        message: 'Could not construct any unique SEQ prompts from the supplied source material.',
+        requestedCount: count,
+        generatedCount: 0,
+        fulfillmentStatus: 'insufficient',
+        simulated: false,
+        items: [],
+        validations: [],
+        warnings,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+      });
+    }
+
+    const fulfillmentStatus = items.length < count ? 'partial' : 'complete';
+    if (fulfillmentStatus === 'partial') {
+      warnings.push(
+        `Partial fulfillment: requested ${count} SEQ item(s), but only ${items.length} distinct non-duplicate prompt(s) could be constructed from the supplied material.`,
+      );
+    }
+
     return AssessmentGenerationResultSchema.parse({
       status: 'ok',
-      code: 'GENERATED_OFFLINE_OK',
-      message: `Generated ${items.length} deterministic SEQ item(s) requiring educator review.`,
+      code: fulfillmentStatus === 'partial' ? 'GENERATED_OFFLINE_PARTIAL' : 'GENERATED_OFFLINE_OK',
+      message: `Generated ${items.length} of ${count} requested deterministic SEQ item(s) requiring educator review.`,
+      requestedCount: count,
+      generatedCount: items.length,
+      fulfillmentStatus,
       simulated: false,
       items,
       validations,

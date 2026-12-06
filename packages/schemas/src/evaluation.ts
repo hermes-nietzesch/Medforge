@@ -205,6 +205,12 @@ export const ReviewCriterionVerdictSchema = z.object({
   notes: z.string().trim().optional(),
 });
 
+export const HumanReviewVerificationLevelSchema = z.enum([
+  'template',
+  'local-unverified-submission',
+  'independently-verified-review',
+]);
+
 export const HumanReviewRecordSchema = z.object({
   reviewId: StableIdSchema,
   schemaVersion: z.literal(EVALUATION_SCHEMA_VERSION).default(EVALUATION_SCHEMA_VERSION),
@@ -212,10 +218,11 @@ export const HumanReviewRecordSchema = z.object({
   artifactKind: z.enum(['mcq', 'seq', 'osce', 'knowledge-claim', 'learning-graph', 'evaluation-case']),
   contentVersionFingerprint: z.string().trim().min(1),
   state: HumanReviewStateSchema,
+  verificationLevel: HumanReviewVerificationLevelSchema.default('local-unverified-submission'),
   reviewerRole: ReviewerRoleSchema,
   reviewerIdentity: z.string().trim().min(1),
   isSyntheticFixture: z.boolean().default(false),
-  /** Synthetic fixtures and non-expert roles NEVER grant genuine medicallyReviewed status */
+  /** Caller-supplied roles and synthetic fixtures NEVER grant authoritative medicallyReviewed status */
   grantsMedicalReviewStatus: z.boolean().default(false),
   criterionVerdicts: z.array(ReviewCriterionVerdictSchema).min(1),
   writtenFeedback: z.string().trim().min(1),
@@ -259,8 +266,10 @@ export const ProviderEvaluationRecordSchema = z.object({
   datasetVersion: z.string().trim().min(1),
   evaluatedCases: z.number().int().nonnegative(),
   validStructuredOutputs: z.number().int().nonnegative(),
-  evidenceVerifiedCount: z.number().int().nonnegative(),
-  appropriateAbstentions: z.number().int().nonnegative(),
+  /** Explicitly null when evidence verification was not executed for this provider run */
+  evidenceVerifiedCount: z.number().int().nonnegative().nullable(),
+  /** Explicitly null when abstention scoring was not executed for this provider run */
+  appropriateAbstentions: z.number().int().nonnegative().nullable(),
   errorsCount: z.number().int().nonnegative(),
   retriesCount: z.number().int().nonnegative(),
   latencyMsMeasured: z.number().nonnegative().nullable(),
@@ -291,6 +300,10 @@ export const EvaluationReportSchema = z.object({
   generatedAt: z.string().datetime({offset: true}),
   scope: z.string().trim().min(1),
   executionEnvironment: z.string().trim().min(1),
+  datasetCaseCount: z.number().int().nonnegative().default(0),
+  structuralChecksCount: z.number().int().nonnegative().default(0),
+  structuralChecksPassed: z.number().int().nonnegative().default(0),
+  structuralChecksFailed: z.number().int().nonnegative().default(0),
   evaluatedCaseCount: z.number().int().nonnegative(),
   passedCount: z.number().int().nonnegative(),
   failedCount: z.number().int().nonnegative(),
@@ -321,6 +334,7 @@ export type ClaimVerdict = z.infer<typeof ClaimVerdictSchema>;
 export type ClaimEvaluationResult = z.infer<typeof ClaimEvaluationResultSchema>;
 export type EvidenceEvaluationResult = z.infer<typeof EvidenceEvaluationResultSchema>;
 export type HumanReviewState = z.infer<typeof HumanReviewStateSchema>;
+export type HumanReviewVerificationLevel = z.infer<typeof HumanReviewVerificationLevelSchema>;
 export type ReviewerRole = z.infer<typeof ReviewerRoleSchema>;
 export type ReviewCriterionVerdict = z.infer<typeof ReviewCriterionVerdictSchema>;
 export type HumanReviewRecord = z.infer<typeof HumanReviewRecordSchema>;
