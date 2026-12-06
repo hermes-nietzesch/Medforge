@@ -1,163 +1,198 @@
-# MedForge AI
+<p align="center">
+  <img src="docs/assets/medforge-logo.svg" alt="MedForge AI Logo" width="420" />
+</p>
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml/badge.svg)](https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml)
+<h1 align="center">MedForge AI</h1>
 
-> **Medical Education Prototype (`0.7.0-dev` — Sprint 5: Medical Accuracy, Educational Quality & Reproducible Evaluation)**
+<p align="center">
+  <strong>An open-source, offline-first, provider-independent medical education framework combining source-grounded knowledge processing, structured assessments, explainable adaptive learning, and reproducible evaluation.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License" /></a>
+  <a href="https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml"><img src="https://github.com/hermes-nietzesch/Medforge/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/Release-v0.1.0--alpha.1-emerald.svg" alt="Release v0.1.0-alpha.1" />
+</p>
+
+---
+
+> ### Educational Software Prototype Warning
 >
-> **Educational & Informational Use Only:** MedForge AI is an early-stage educational software prototype. It is **not** a medical device, clinical decision-support system, or validated diagnostic/therapeutic tool. Do not use it for patient care or clinical decision-making.
+> **MedForge AI (`v0.1.0-alpha.1`) is an early-stage, open-source educational software framework.**
+> - It is **NOT** a medical device, clinical decision-support system, diagnostic tool, or treatment recommendation system.
+> - It is **NOT** clinically validated, **NOT** medically reviewed by independent external educators (`0/64` provisional evaluation cases reviewed), and **NOT** validated for high-stakes summative examinations.
+> - It has **NOT** established human learning efficacy (`humanLearningEfficacyProven: false`).
+> - **Never** use MedForge for patient care and **never** enter real patient records or Protected Health Information (PHI).
 
-## Project Overview
+---
 
-MedForge AI is an open-source, modular, provider-independent medical education intelligence framework.
+## The Problem MedForge Addresses
 
-On `feat/medical-educational-validation` (Sprint 5), MedForge adds reproducible offline medical & educational evaluation (`@medforge/evaluation`) alongside Sprints 1–4:
+Medical education tools powered by AI frequently suffer from four structural weaknesses:
+1. **Ungrounded outputs and fabricated citations** that cannot be audited back to source documents.
+2. **Opaque black-box mastery scores** that blur passive reading with tested recall or silently leak assessment answer keys to browser clients.
+3. **Single-vendor lock-in** that requires live API keys just to run local development, tests, or reproducible evaluations.
+4. **Conflated validation claims** that present passing software tests as proof of medical accuracy or human learning efficacy.
 
-- Shared runtime contracts (`@medforge/schemas`) — including 11-level validation taxonomy and evaluation contracts (`packages/schemas/src/evaluation.ts`) — and deterministic educational utilities (`@medforge/core`).
-- Reproducible offline medical & educational evaluation engine (`@medforge/evaluation`): 12-source candidate medical reference registry (`sourceRegistry.ts`, zero copyrighted redistribution), 64-case multi-specialty reference dataset (`dataset.ts`, 6 specialties, 5 contamination-controlled splits, 8 task types, all `provisional-unverified`), automated claim & evidence attribution screening (`claimEvaluation.ts`, `evidenceEvaluation.ts`), MCQ/SEQ/OSCE quality & rubric checks (`assessmentEvaluation.ts`), role-gated & content-version-bound human medical-review workflow (`reviewWorkflow.ts`), Heart Failure pathway sequencing & gap audit (`educationalEvaluation.ts`), 10-category adversarial hallucination/abstention suite (`hallucinationEvaluation.ts`), offline `MockAIProvider` comparison with live providers explicitly marked `not-run` (`providerEvaluation.ts`), transparent numerator/denominator metrics (`metrics.ts`), and deterministic JSON/Markdown/CSV reporting (`reporting.ts`).
-- Offline-first source-grounded knowledge engine (`@medforge/knowledge`): conservative medical text normalization, source-aware chunking with globally unique document-scoped chunk IDs, shared internal source integrity validation (`validateSourceIntegrity`), SHA-256 content + extracted-text identity hashing, multi-page evidence span verification, truthful `evidenceCoverage` reporting, lexical BM25 retrieval (`runSyntheticRetrievalBenchmark`), and deduplication.
-- Server-only document ingestion & optional enrichment (`@medforge/knowledge-server`): isolated `node:worker_threads` text-based PDF parsing (`pdfjs-dist@6.5.438`) with V8 heap `resourceLimits`, hard `worker.terminate()` timeouts/cancellation, bounded extraction concurrency, Unicode-aware scanned-PDF detection, plus optional task-specific `AIKnowledgeEnrichmentProposal` enrichment through `AIOrchestrator` (never falling back to simulated output on malformed live responses).
-- Deterministic, browser-safe medical assessment engine (`@medforge/assessment`) and server-only assessment administration (`@medforge/assessment-server`): schema + evidence validation, seeded blueprint assembly, `InMemoryQuestionBank`, offline source-grounded MCQ/SEQ/OSCE derivation, workflow-bound `InMemoryAssessmentDraftStore`, `InMemoryAssessmentAttemptStore`, genuine author/learner/examiner privilege separation, and 36-case synthetic quality benchmark.
-- Deterministic, explainable adaptive learning engine (`@medforge/adaptive`): weighted Beta-Bernoulli mastery estimation with explicit epistemic uncertainty ($\sigma$), `null` cold-start scores, repeated-item decay/capping, validated DAG prerequisite graphs with cycle detection and topological sorting, 8-category knowledge gap detection, bounded idempotent SM-2 spaced repetition, 6-component bounded learning prioritization, 11-action explainable recommendations, realistic daily study scheduling extending `@medforge/core`, metadata-only targeted reassessment selection (zero answer keys), deterministic learning history replay, and a 12-case synthetic adaptive benchmark suite (`runSyntheticAdaptiveBenchmark`).
-- Server-only adaptive learner state store (`@medforge/adaptive-server`): `assertAdaptiveServerRuntime` browser guard, `InMemoryAdaptiveLearnerStore` with SHA-256 hashed 192-bit `learnerAccessToken` (`timingSafeEqual`), server-resolved assessment evidence via `@medforge/assessment-server` (`getTrustedAttemptForLearner`), practice-only history import safeguards, and bounded capacity/TTL/deletion controls.
-- Credential-free provider abstractions & deterministic `MockAIProvider` (`@medforge/providers`) alongside server-only `AnthropicProvider`, `GeminiProvider`, and `OpenAIProvider` (`@medforge/providers-server`).
-- HTTP endpoints (`@medforge/api`) covering `/api/v1/ai/execute`, `/api/v1/knowledge/{ingest,retrieve,validate,enrich}`, `/api/v1/assessment/{validate,blueprint,generate,drafts,attempts}`, and `/api/v1/adaptive/learners/*`.
-- A modular React reference frontend (`@medforge/web`) connecting **Dashboard Adaptive Pathway & Beginner Onboarding**, **AI Mentor**, **AI Lab Knowledge Engine**, and **Lab Assessment Studio** intentionally to dedicated backend APIs (mock-only in browser, zero automatic API calls on mount, and strict Vite/CI bundle isolation).
+## What Makes MedForge Different
 
-## Current Development Status
+- **Offline-first & credential-free by default:** Every package, test suite, developer example (`45` offline scripts), evaluation runner (`npm run evaluate`), and the full local reference web/API demo run with **zero API keys** and **zero billable requests**.
+- **Strict source grounding & provenance:** Deterministic UTF-16 span slicing, SHA-256 content identity hashing, page-range resolution, and fabricated-citation rejection (`@medforge/knowledge`).
+- **Server-side answer-key & credential isolation:** Administered assessment drafts and answer keys stay strictly server-side (`@medforge/assessment-server`), while live AI vendor SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live exclusively in `@medforge/providers-server` and are blocked from browser bundles by Vite plugins, AST boundary tests, and CI bundle scans.
+- **Explainable adaptive learning:** Weighted Beta-Bernoulli mastery estimation with explicit epistemic uncertainty ($\sigma$), `null` cold-start scores (never fake `0%`), DAG prerequisite routing, bounded SM-2 spaced repetition, and deterministic append-only replay (`@medforge/adaptive`).
+- **Honest 11-level validation taxonomy:** Explicitly separates software verification from logical entailment, medical factual accuracy, psychometric validity, clinical validation, and human learning efficacy (`@medforge/evaluation`).
 
-- **Main Branch (`main`):** Sprint 4 (`0.6.0-dev`) merged (`c7c986a`).
-- **Active Development Branch (`feat/medical-educational-validation`):** Sprint 5 (`0.7.0-dev`) — medical accuracy, educational quality & reproducible offline evaluation (`medicallyReviewed: false`, `clinicallyValidated: false`, `humanLearningEfficacyProven: false`).
-- **Default Mode:** `AI_PROVIDER=mock`, `ENABLE_LIVE_AI=false`, `AI_MAX_RETRIES=0`. All knowledge and assessment workflows run deterministically with zero API credentials.
-- **Browser Live Execution Posture:** Browser-based live AI execution is explicitly disabled in `@medforge/web` until an authenticated user session mechanism exists. Use mock mode in the browser, or run authorized live requests server-side via [provider-live-server-execution.ts](examples/provider-live-server-execution.ts).
-- **Live Adapter Verification Note:** All three live adapters (`AnthropicProvider`, `GeminiProvider`, `OpenAIProvider`) are implemented against official TypeScript SDKs and verified via mocked SDK integration tests; mocked tests do not establish live vendor API compatibility, which requires explicit operator opt-in and credentials.
+## Key Capabilities
 
-## Workspace Structure
+| Domain | Packages | Highlights |
+| --- | --- | --- |
+| **Contracts & Core** | `@medforge/schemas`, `@medforge/core` | Shared Zod schemas, study-time scheduling, PHI heuristic friction checks |
+| **Knowledge Engine** | `@medforge/knowledge`, `@medforge/knowledge-server` | Conservative medical normalization, isolated `pdfjs-dist` worker ingestion, BM25 lexical retrieval, exact excerpt/page verification |
+| **Assessment Engine** | `@medforge/assessment`, `@medforge/assessment-server` | Source-grounded MCQ/SEQ/OSCE validation & offline generation, seeded blueprints, workflow-bound drafts, learner/examiner role isolation |
+| **Adaptive Learning** | `@medforge/adaptive`, `@medforge/adaptive-server` | Beta-Bernoulli mastery + uncertainty, DAG prerequisites, 8-category gap detection, bounded SM-2, authenticated learner store |
+| **AI Providers** | `@medforge/providers`, `@medforge/providers-server` | Credential-free `MockAIProvider` + `ProviderRegistry`; server-only Anthropic, OpenAI, and Gemini adapters with `AIOrchestrator` hard deadlines |
+| **Reproducible Evaluation** | `@medforge/evaluation` | 12-source candidate registry, 64 provisional cases, 10-category hallucination fixtures, role-gated/fingerprint-bound review workflow, JSON/MD/CSV reports |
+| **Reference Apps** | `@medforge/api`, `@medforge/web` | Hono HTTP API (`127.0.0.1:3001`) + modular React 19 / Vite 8 / Tailwind v4 reference UI (`localhost:3000`) |
+
+## Genuine Application Screenshots
+
+Captured locally against the running `@medforge/web` + `@medforge/api` prototype using synthetic educational data only (zero live AI credentials):
+
+| Adaptive Learning Pathway & Inline Feedback | Source-Grounded Assessment Studio |
+| --- | --- |
+| ![Adaptive Learning Feedback and Spaced Repetition](docs/assets/screenshots/05-feedback-recommendation-sm2.png) | ![Source-Grounded Assessment Results and Excerpt](docs/assets/screenshots/07-assessment-studio-results.png) |
+
+Additional genuine screenshots (Beginner Dashboard, Study Activity, Knowledge Engine BM25 Retrieval, and Offline AI Mentor) are in [`docs/assets/screenshots/`](docs/assets/screenshots/) and walked through in [docs/RELEASE_DEMONSTRATION.md](docs/RELEASE_DEMONSTRATION.md).
+
+## Architecture Overview
 
 ```text
-Medforge/
-├── apps/
-│   ├── web/                # @medforge/web — modular React + Vite 8 + Tailwind v4 prototype
-│   └── api/                # @medforge/api — Hono HTTP API (/health, /api/v1/capabilities, /providers, /ai, /knowledge, /assessment)
-├── packages/
-│   ├── schemas/            # @medforge/schemas — Zod runtime schemas (core, AI, knowledge, assessment contracts)
-│   ├── core/               # @medforge/core — deterministic scheduling, scoring, progress & PHI heuristic utilities
-│   ├── knowledge/          # @medforge/knowledge — offline normalization, chunking, BM25 retrieval, provenance & deduplication
-│   ├── knowledge-server/   # @medforge/knowledge-server — server-only pdfjs-dist PDF ingestion & optional AI enrichment
-│   ├── assessment/         # @medforge/assessment — deterministic validation, blueprints, bank, offline generation, scoring, analytics
-│   ├── assessment-server/  # @medforge/assessment-server — server-only AI assessment generation & answer-key isolated AttemptStore
-│   ├── adaptive/           # @medforge/adaptive — deterministic mastery, DAG prerequisites, gaps, SM-2 review, priority, study planning
-│   ├── adaptive-server/    # @medforge/adaptive-server — server-only authenticated learner store & server-resolved evidence ingestion
-│   ├── providers/          # @medforge/providers — AIProvider interface, ProviderRegistry, MockAIProvider
-│   ├── evaluation/         # @medforge/evaluation — offline medical & educational evaluation engine, 64-case dataset & reporting
-│   └── providers-server/   # @medforge/providers-server — server-only Anthropic/Gemini/OpenAI adapters & AIOrchestrator
-├── examples/               # 45 offline standalone examples + optional live server example + synthetic fixtures
-├── docs/                   # Architecture, guides, knowledge/assessment/adaptive docs, API reference, threat model, ADRs
-├── .github/                # GitHub Actions CI workflow (includes npm audit & bundle leak gates)
-└── package.json            # Root npm workspace manifest (Node >=22.13.0)
+                       ┌─────────────────────┐
+                       │  @medforge/schemas  │
+                       └──────────┬──────────┘
+                                  │
+        ┌─────────────────────────┼─────────────────────────┐
+        ▼                         ▼                         ▼
+┌──────────────┐        ┌───────────────────┐     ┌────────────────────┐
+│@medforge/core│        │@medforge/providers│     │@medforge/knowledge │
+└──────┬───────┘        └─────────┬─────────┘     └─────────┬──────────┘
+       │                          │                         │
+       ├──────────┐               ▼                         ▼
+       │          │   ┌──────────────────────────┐  ┌──────────────────────┐
+       │          │   │@medforge/providers-server│  │ @medforge/assessment │
+       │          │   └───────────┬──────────────┘  └──────────┬───────────┘
+       ▼          │               │                            │
+┌─────────────┐   │     ┌─────────┴──────────┐                 ▼
+│@medforge/web│   │     ▼                    ▼      ┌──────────────────────┐
+└─────────────┘   │ ┌──────────────────┐ ┌────────┐ │  @medforge/adaptive  │
+ (Browser-safe,   │ │knowledge-server  │ │assess- │ └──────────┬───────────┘
+  zero SDKs)      │ │(pdfjs-dist worker)│ │ment-   │            │
+                  │ └────────┬─────────┘ │server  │            ▼
+                  │          │           └───┬────┘ ┌──────────────────────┐
+                  │          │               │      │@medforge/adaptive-   │
+                  │          ▼               ▼      │server                │
+                  │    ┌─────────────────────────┐  └──────────┬───────────┘
+                  └───►│      @medforge/api      │◄────────────┘
+                       └─────────────────────────┘
+
+  Offline Evaluation: @medforge/evaluation (pure packages only, 0 server/SDK deps)
 ```
 
-## Implemented vs. Planned Features
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PACKAGE_BOUNDARIES.md](docs/PACKAGE_BOUNDARIES.md), and [docs/INDEX.md](docs/INDEX.md) for full details.
 
-### Currently Implemented (`feat/adaptive-learning-engine`)
-
-- **Runtime Contracts (`@medforge/schemas`):** Core, provider, Sprint 2 knowledge contracts, Sprint 3 assessment contracts, plus Sprint 4 adaptive learning contracts (`LearnerProfile`, `LearnerPreferences`, `LearnerKnowledgeState`, `TopicMasteryState`, `ConceptMasteryState`, `MasteryEvidence`, `LearningGraph`, `KnowledgeGap`, `ReviewCard`, `ReviewState`, `ReviewEvent`, `ReviewSchedule`, `LearningPriority`, `LearningRecommendation`, `AdaptiveStudyPlan`, `ReassessmentRecommendation`, `LearnerProgressSnapshot`, `AdaptiveLearningPolicy`).
-- **Deterministic Knowledge, Assessment & Adaptive Engines (`@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`):** Pure TypeScript verification, BM25 retrieval, blueprint assembly, offline generation, scoring, mastery estimation, DAG prerequisite readiness, spaced repetition, prioritization, study planning, and synthetic benchmarks.
-- **Server-Only Engines (`@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/adaptive-server`, `@medforge/providers-server`):** Isolated `pdfjs-dist` worker ingestion, strict `AIOrchestrator` proposal generation, workflow-bound assessment drafts/attempts, and authenticated learner state storage.
-- **Backend API (`@medforge/api`):** `/health`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/ai/execute`, `/api/v1/knowledge/{ingest,retrieve,validate,enrich}`, `/api/v1/assessment/{validate,blueprint,generate,drafts,attempts}`, and `/api/v1/adaptive/learners/*`.
-- **Frontend Reference (`@medforge/web`):** Dashboard Beginner Onboarding & Adaptive Pathway Card, AI Mentor, AI Lab Knowledge Engine, and Lab Assessment Studio guarded against server/SDK imports.
-
-### Planned Features (Not Yet Implemented)
-
-- OCR for scanned/handwritten notes and persistent multi-document/bank/learner database storage (Sprint 5+).
-- Distributed Redis rate/attempt/learner stores, full user session auth, and psychometric IRT/FSRS calibration.
-- Educator review workflows transitioning reviewed items cleanly beyond prototype `clinicallyValidated: false`.
-
-## Installation
+## Five-Minute Quickstart (Zero API Keys Required)
 
 ### Prerequisites
+- **Node.js `>=22.13.0`** (Node 22 LTS recommended) and **npm**
 
-- **Node.js `>=22.13.0`** (Node 22 LTS recommended)
-- **npm** (included with Node.js)
-
-### Clone & Install (`main` vs Sprint 4 Branch)
+### Install & Start Locally
 
 ```bash
 git clone https://github.com/hermes-nietzesch/Medforge.git
 cd Medforge
-git checkout feat/adaptive-learning-engine
 npm ci
+npm run build:packages
 ```
 
-No `.env` file or API key is required for mock execution, builds, tests, or offline examples. See [docs/AI_PROVIDER_GUIDE.md](docs/AI_PROVIDER_GUIDE.md) and [SECURITY.md](SECURITY.md) before configuring optional live providers.
+Start the local API server (`http://127.0.0.1:3001`) in Terminal 1:
+```bash
+npm run dev:api
+```
 
-## Development Commands
+Start the local web application (`http://localhost:3000`) in Terminal 2:
+```bash
+npm run dev:web
+```
 
-| Command | Description |
+Open **http://localhost:3000** in your browser. No `.env` file or API key is required.
+
+## Offline Demonstration
+
+Once http://localhost:3000 is open, try the complete offline cardiology feedback loop:
+1. Click **Start Adaptive Pathway** on the Dashboard (defaults to beginner Foundation Building, 60 min/day, Cardiology).
+2. Observe the foundation-first recommendation (**Basic Cardiac Anatomy**) with explicit uncertainty (`±29%`).
+3. Click **Open Study Activity** -> **Mark Study Completed** (passive study marks the topic `introduced` without inflating mastery above `Unknown`).
+4. Click **Start Practice Check**, answer the MCQ, and click **Submit & Update Mastery** to see inline feedback, explanation, and updated Beta-Bernoulli mastery (`57% ±27%, insufficient`).
+5. Click **Complete Review** under **Self-Reported Spaced-Repetition Check** to schedule the next SM-2 review date.
+6. Switch to **Lab -> Assessment Studio**, click **Load Sample Source Document**, and click **Generate Mock Draft Items** to run a server-administered, source-grounded MCQ attempt.
+
+For the full guided walkthrough and script, see [docs/RELEASE_DEMONSTRATION.md](docs/RELEASE_DEMONSTRATION.md).
+
+## Optional AI Provider Configuration
+
+Live AI execution is **disabled by default** (`AI_PROVIDER=mock`, `ENABLE_LIVE_AI=false`, `AI_MAX_RETRIES=0`). Browser-based live AI execution is explicitly disabled in `@medforge/web`.
+
+Server-side adapters for **Anthropic (`@anthropic-ai/sdk`)**, **OpenAI (`openai`)**, and **Google Gemini (`@google/genai`)** live strictly in `@medforge/providers-server` and require explicit operator opt-in (`ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN`, provider key + model). See [docs/AI_PROVIDER_GUIDE.md](docs/AI_PROVIDER_GUIDE.md) and `.env.example`.
+
+## Developer Examples
+
+Run all **45 offline standalone examples** with zero credentials:
+
+```bash
+npm run examples
+```
+
+Browse the full catalog in [examples/README.md](examples/README.md).
+
+## Evaluation Results and Limitations
+
+Run the reproducible offline evaluation suite (zero network calls, zero billable AI requests):
+
+```bash
+npm run evaluate
+```
+
+| Evaluation Dimension | Current Verified Result (`v0.1.0-alpha.1`) |
 | --- | --- |
-| `npm run dev` / `npm run dev:web` | Start `@medforge/web` Vite dev server on port `3000` |
-| `npm run dev:api` | Start `@medforge/api` Hono server on `127.0.0.1:3001` |
-| `npm run build:packages` | Build all ten reusable packages in dependency order |
-| `npm run build` | Build all packages, `@medforge/api`, and `@medforge/web` |
-| `npm run typecheck` | Run TypeScript type checking across all 13 workspaces |
-| `npm test` | Run all unit, boundary, example, and API integration tests |
-| `npm run evaluate` | Build packages and run the reproducible offline Sprint 5 evaluation suite (0 billable calls) |
-| `npm run examples` | Build packages and execute all 45 offline examples |
-| `npm run clean` | Remove build outputs across root and workspaces |
+| **Automated Test Suites** | All 13 workspaces passing (`npm test`) — see [docs/RELEASE_EVALUATION_REPORT.md](docs/RELEASE_EVALUATION_REPORT.md) |
+| **Synthetic Knowledge Retrieval Benchmark** | `10` queries across `8` synthetic docs passing (`@medforge/knowledge`) |
+| **Synthetic Assessment Quality Benchmark** | `36/36` synthetic quality & isolation cases passing (`@medforge/assessment`) |
+| **Synthetic Adaptive Learning Benchmark** | `33/33` synthetic learner profiles & invariant cases passing (`@medforge/adaptive`) |
+| **Offline Adversarial Hallucination & Sequencing Checks** | `13/13` deterministic checks passing (`10` hallucination fixtures + `3` sequencing checks) |
+| **Reference Medical Evaluation Dataset** | `64` original synthetic cases across `6` specialties (`provisional-unverified`, structurally verified) |
+| **Candidate Medical Source Registry** | `12` reputable candidate reference entries (metadata/license only, `0` copyrighted redistribution) |
+| **Independently Verified Human Medical Reviews** | **`0 / 64`** (`rate: null` — never fabricated) |
+| **Live AI Provider Comparative Benchmarks** | **`Not Run`** (`anthropic`, `openai`, `gemini` explicitly `not-run` in offline CI; `0` billable calls) |
+| **Clinical Validation & Human Learning Efficacy** | **`False`** (`clinicallyValidated: false`, `humanLearningEfficacyProven: false`) |
 
-## Documentation
+Full report and machine-readable artifacts: [docs/RELEASE_EVALUATION_REPORT.md](docs/RELEASE_EVALUATION_REPORT.md) and [docs/VALIDATION_LIMITATIONS.md](docs/VALIDATION_LIMITATIONS.md).
 
-- [Evaluation Framework](docs/EVALUATION_FRAMEWORK.md)
-- [Medical Source Policy](docs/MEDICAL_SOURCE_POLICY.md)
-- [Medical Evaluation Dataset](docs/MEDICAL_EVALUATION_DATASET.md)
-- [Medical Review Guidelines](docs/MEDICAL_REVIEW_GUIDELINES.md)
-- [Assessment Quality Evaluation](docs/ASSESSMENT_QUALITY_EVALUATION.md)
-- [Hallucination & Abstention Evaluation](docs/HALLUCINATION_AND_ABSTENTION_EVALUATION.md)
-- [Provider Evaluation](docs/PROVIDER_EVALUATION.md)
-- [Educational Pathway Evaluation](docs/EDUCATIONAL_PATHWAY_EVALUATION.md)
-- [Usability Evaluation (Internal Walkthrough)](docs/USABILITY_EVALUATION.md)
-- [Pilot Testing Protocol](docs/PILOT_TESTING_PROTOCOL.md)
-- [Validation Limitations](docs/VALIDATION_LIMITATIONS.md)
-- [Developer Quickstart](docs/DEVELOPER_QUICKSTART.md)
-- [Adaptive Learning Engine Guide](docs/ADAPTIVE_LEARNING_ENGINE.md)
-- [Learner Knowledge Model](docs/LEARNER_KNOWLEDGE_MODEL.md)
-- [Mastery Estimation](docs/MASTERY_ESTIMATION.md)
-- [Learning Prerequisites](docs/LEARNING_PREREQUISITES.md)
-- [Spaced Repetition](docs/SPACED_REPETITION.md)
-- [Learning Prioritization](docs/LEARNING_PRIORITIZATION.md)
-- [Personalized Study Planning](docs/PERSONALIZED_STUDY_PLANNING.md)
-- [Adaptive Learning Benchmarks](docs/ADAPTIVE_LEARNING_BENCHMARKS.md)
-- [Learner Data Security](docs/LEARNER_DATA_SECURITY.md)
-- [Assessment Engine Guide](docs/ASSESSMENT_ENGINE.md)
-- [Assessment Blueprints](docs/ASSESSMENT_BLUEPRINTS.md)
-- [MCQ Generation and Validation](docs/MCQ_GENERATION_AND_VALIDATION.md)
-- [SEQ and OSCE Rubrics](docs/SEQ_AND_OSCE_RUBRICS.md)
-- [Assessment Scoring and Analytics](docs/ASSESSMENT_SCORING.md)
-- [Assessment Quality Benchmarks](docs/ASSESSMENT_QUALITY_BENCHMARKS.md)
-- [Assessment Security](docs/ASSESSMENT_SECURITY.md)
-- [Knowledge Engine Guide](docs/KNOWLEDGE_ENGINE.md)
-- [Document Ingestion Guide](docs/DOCUMENT_INGESTION.md)
-- [Evidence & Provenance](docs/EVIDENCE_AND_PROVENANCE.md)
-- [Retrieval Benchmarks](docs/RETRIEVAL_BENCHMARKS.md)
-- [AI Provider Guide](docs/AI_PROVIDER_GUIDE.md)
-- [Provider Implementation Guide](docs/PROVIDER_IMPLEMENTATION_GUIDE.md)
-- [Backend API Reference](docs/API_REFERENCE.md)
-- [Medical Privacy Threat Model](docs/MEDICAL_PRIVACY_THREAT_MODEL.md)
-- [Architecture Overview](docs/ARCHITECTURE.md)
-- [Package Boundaries](docs/PACKAGE_BOUNDARIES.md)
-- [Data Contracts](docs/DATA_CONTRACTS.md)
-- [ADR 0001: Monorepo Architecture](docs/decisions/0001-monorepo-architecture.md)
-- [ADR 0002: Server-Only Provider Architecture](docs/decisions/0002-server-only-provider-architecture.md)
-- [ADR 0003: Source-Grounded Knowledge Engine](docs/decisions/0003-source-grounded-knowledge-engine.md)
-- [ADR 0004: Source-Grounded Assessment Engine](docs/decisions/0004-source-grounded-assessment-engine.md)
-- [ADR 0005: Explainable Adaptive Learning Engine](docs/decisions/0005-explainable-adaptive-learning-engine.md)
-- [Project Roadmap](docs/ROADMAP.md)
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [Changelog](CHANGELOG.md)
+## Contributing
 
-## Licensing & Disclaimer
+Contributions are welcome across engineering, documentation, openly licensed educational fixtures, accessibility tests, and independent medical-educator reviews.
 
-MedForge AI is licensed under the **Apache License 2.0** ([LICENSE](LICENSE), SPDX: `Apache-2.0`). See [docs/LICENSING_PROPOSAL.md](docs/LICENSING_PROPOSAL.md).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Browse beginner-friendly tasks in [docs/GOOD_FIRST_ISSUES.md](docs/GOOD_FIRST_ISSUES.md)
+- See [SUPPORT.md](SUPPORT.md) for troubleshooting
 
-MedForge AI is provided solely for software engineering and medical education prototyping. None of the metrics, sample schedules, surgical summaries, MCQs, OSCE prompts, or AI outputs are medically reviewed, clinically validated, or suitable for patient care.
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for completed milestones (Sprints 0–5) and planned post-alpha work (persistent storage, authenticated user sessions, independent educator reviews, budgeted live-provider evaluations, and voluntary non-clinical pilot studies).
+
+## Security and Responsible Disclosure
+
+MedForge enforces strict browser/server boundary isolation, answer-key isolation, bearer-authenticated live endpoints, and automated secret/dependency scanning. Report vulnerabilities privately via [GitHub Security Advisories](https://github.com/hermes-nietzesch/Medforge/security/advisories/new). See [SECURITY.md](SECURITY.md) and [docs/MEDICAL_PRIVACY_THREAT_MODEL.md](docs/MEDICAL_PRIVACY_THREAT_MODEL.md).
+
+## License
+
+MedForge AI software is licensed under the **Apache License 2.0** ([LICENSE](LICENSE)). Third-party dependencies and educational source licensing boundaries are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/MEDICAL_SOURCE_POLICY.md](docs/MEDICAL_SOURCE_POLICY.md).

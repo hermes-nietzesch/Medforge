@@ -1,0 +1,19 @@
+name: Documentation Improvement
+description: Report broken links, unclear quickstart steps, or missing technical documentation.
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Affected File or Section
+      placeholder: "e.g., docs/DEVELOPER_QUICKSTART.md"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Suggested Improvement
+      description: Describe what is unclear, outdated, or missing.
+    validations:
+      required: true

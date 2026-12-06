@@ -1,0 +1,30 @@
+name: Feature Request
+description: Propose a modular enhancement aligned with MedForge's educational scope.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Scope Reminder:** MedForge is an open-source medical education framework (not a clinical decision-support system). Never include real patient data or API secrets.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Educational or Developer Problem
+      description: What problem does this feature solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Which workspace(s) would this affect and how does it preserve offline-first, provider-independent boundaries?
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety Confirmation
+      options:
+        - label: I confirm this proposal contains zero real patient data (PHI) and respects MedForge's non-clinical educational boundary.
+          required: true

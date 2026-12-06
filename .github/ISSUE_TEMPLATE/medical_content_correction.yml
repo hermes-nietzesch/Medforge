@@ -1,0 +1,39 @@
+name: Medical Content Correction
+description: Report a suspected factual error, ambiguous unit/negation, or weak distractor in provisional educational content.
+title: "[Medical Content]: "
+labels: ["medical-content", "review-needed"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Important:** All current MedForge educational fixtures and evaluation cases are `provisional-unverified` (`medicallyReviewed: false`, `clinicallyValidated: false`).
+        **Privacy Reminder:** Never post real patient records, identifiable clinical cases, or API secrets.
+  - type: input
+    id: artifact
+    attributes:
+      label: Affected Artifact ID & Content Version
+      description: Provide the case ID, item ID, file path, and commit SHA or content-version fingerprint.
+      placeholder: "e.g., eval-im-001 (packages/evaluation/src/dataset.ts)"
+    validations:
+      required: true
+  - type: textarea
+    id: issue
+    attributes:
+      label: Suspected Medical or Educational Issue
+      description: Describe the suspected inaccuracy, unit/negation ambiguity, misleading distractor, or rubric flaw.
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: Authoritative Source References
+      description: Cite canonical open or standard medical reference URLs/guidelines (do NOT paste copyrighted textbook pages verbatim).
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Privacy & Copyright Confirmation
+      options:
+        - label: I confirm this report contains zero real patient information (PHI) and zero bulk copyrighted textbook text.
+          required: true

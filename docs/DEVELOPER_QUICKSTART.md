@@ -16,7 +16,12 @@ npm ci
 npm run build:packages
 ```
 
-> **Note:** On `feat/medical-educational-validation`, all 13 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`, `@medforge/providers`, `@medforge/evaluation`, `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/adaptive-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
+> **Note:** On `v0.1.0-alpha.1`, all 13 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`, `@medforge/providers`, `@medforge/evaluation`, `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/adaptive-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
+
+### Platform Notes (Verified Only)
+- **Ubuntu Linux (`ubuntu-latest` in GitHub Actions CI, Node 22):** Verified cleanly via `npm ci`, full test/build/examples/evaluate suite, and bundle leak checks.
+- **Windows 11 (x64, Node 22):** Verified locally across full test/build/examples/evaluate suite and local browser E2E walkthrough. If a fresh `npm ci` on Windows reports missing optional native Rollup/LightningCSS bindings (`npm/cli#4828`), install them locally without modifying `package-lock.json`: `npm install --no-save --package-lock=false @rolldown/binding-win32-x64-msvc lightningcss-win32-x64-msvc`.
+- **macOS:** Not yet independently verified in this release (community verification welcome — see [Good First Issues](./GOOD_FIRST_ISSUES.md)).
 
 ## 2. Run the API & Frontend Prototype (Offline Mock & Deterministic Defaults)
 
