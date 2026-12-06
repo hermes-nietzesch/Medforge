@@ -12,6 +12,7 @@ import {
 import {
   ASSESSMENT_SCHEMA_VERSION,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
+  MCQItem,
   MCQItemSchema,
   ReviewCardSchema,
 } from '@medforge/schemas';
@@ -218,5 +219,101 @@ describe('@medforge/adaptive-server', () => {
     clockMs += 15_000;
     expect(store.activeCount).toBe(0);
     expect(store.activeBindingCount).toBe(0);
+  });
+
+  it('enforces cumulative capacity bounds atomically across repeated imports and preserves attempt ownership throughout attempt lifetime', () => {
+    let clockMs = Date.parse('2026-12-06T12:00:00.000Z');
+    const store = new InMemoryAdaptiveLearnerStore({
+      maxLearners: 5,
+      maxEventsPerLearner: 10,
+      capacityBounds: {maxEvents: 10, maxImportedEvidence: 1, maxAuthoritativeEvidence: 2},
+      ttlMs: 5_000,
+      now: () => clockMs,
+    });
+
+    const learnerA = store.createLearner({displayLabel: 'Learner A'});
+    const learnerB = store.createLearner({displayLabel: 'Learner B'});
+
+    const makeAttempt = (attId: string, qId: string) => {
+      const mcq: MCQItem = {
+        id: qId,
+        schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+        itemType: 'mcq',
+        specialty: 'Cardiology',
+        topicId: 'cardiac-anatomy',
+        conceptIds: ['c-1'],
+        learningObjective: 'Identify mitral valve.',
+        objectiveIds: ['obj-1'],
+        intendedDifficulty: 'foundational',
+        cognitiveLevel: 'understand',
+        maxMarks: 1,
+        estimatedMinutes: 2,
+        evidenceReferences: [],
+        sourceReferences: [],
+        contentOrigin: 'synthetic',
+        evidenceVerificationStatus: 'unverified',
+        reviewStatus: 'review-required',
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+        stem: `Question ${qId}: which valve separates LA and LV?`,
+        options: [
+          {id: 'opt-a', label: 'A', text: 'Mitral valve'},
+          {id: 'opt-b', label: 'B', text: 'Tricuspid valve'},
+          {id: 'opt-c', label: 'C', text: 'Aortic valve'},
+        ],
+        correctOptionId: 'opt-a',
+        correctExplanation: 'Mitral valve.',
+        distractorExplanations: {},
+      };
+      return submitAssessmentAttempt(
+        startAssessmentAttempt(
+          createAssessmentAttempt({id: attId, title: attId, items: [mcq], now: () => new Date(clockMs)}),
+          () => new Date(clockMs),
+        ),
+        [{id: `r-${attId}`, itemType: 'mcq', itemId: mcq.id, selectedOptionId: 'opt-a'}],
+        () => new Date(clockMs),
+      );
+    };
+
+    const att1 = makeAttempt('att-life-1', 'q-life-1');
+    const att2 = makeAttempt('att-life-2', 'q-life-2');
+
+    // Ingest att1 with attemptExpiresAtMs far beyond store ttlMs (5s -> 30s)
+    store.ingestTrustedAssessmentAttempt(learnerA.learnerId, learnerA.learnerAccessToken, {
+      attempt: att1,
+      assessmentMode: 'administered',
+      attemptExpiresAtMs: clockMs + 30_000,
+    });
+    const hist1 = store.getHistory(learnerA.learnerId, learnerA.learnerAccessToken);
+
+    store.ingestTrustedAssessmentAttempt(learnerA.learnerId, learnerA.learnerAccessToken, {
+      attempt: att2,
+      assessmentMode: 'administered',
+    });
+    const hist2 = store.getHistory(learnerA.learnerId, learnerA.learnerAccessToken);
+
+    // Import 1 record into learnerB succeeds (cumulative imported = 1)
+    const imp1 = store.importPracticeHistory(learnerB.learnerId, learnerB.learnerAccessToken, {
+      ...hist1,
+      learnerId: learnerB.learnerId,
+      events: hist1.events.map((e) => ({...e, learnerId: learnerB.learnerId})),
+    });
+    expect(imp1.importedPracticeEvidenceRecords).toHaveLength(1);
+
+    // Second import with 2 records exceeds cumulative maxImportedEvidence (1); learnerB state remains atomically preserved
+    expect(() =>
+      store.importPracticeHistory(learnerB.learnerId, learnerB.learnerAccessToken, {
+        ...hist2,
+        learnerId: learnerB.learnerId,
+        events: hist2.events.map((e) => ({...e, learnerId: learnerB.learnerId})),
+      }),
+    ).toThrow(/exceeds maximum|capacity/i);
+    expect(store.getState(learnerB.learnerId, learnerB.learnerAccessToken).state.importedPracticeEvidenceRecords).toHaveLength(1);
+
+    // Advance clock past store ttlMs (10s > 5s) but BEFORE attemptExpiresAtMs (30s):
+    // att1 ownership binding MUST still be active!
+    clockMs += 10_000;
+    expect(store.getAttemptOwner(att1.id)).toBe(learnerA.learnerId);
   });
 });

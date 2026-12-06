@@ -4,26 +4,68 @@
  */
 
 import {sha256Hex} from '@medforge/knowledge';
-import {AssessmentItem} from '@medforge/schemas';
+import {AssessmentItem, MarkingRubric} from '@medforge/schemas';
 
-function normalizeCanonicalText(text: string): string {
-  return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+/**
+ * Case-preserving, NFC-normalized whitespace canonicalization for content fingerprints.
+ * Deliberately preserves case and unit/symbol distinctions (e.g., mM vs MM, mEq vs MEq,
+ * μg vs mg, pH, HbA1c, Ca2+) so medically meaningful differences are NEVER collapsed.
+ */
+function normalizeCasePreservingText(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Conservative lowercased normalization used ONLY for repeated-exposure grouping so
+ * superficial capitalization/spacing edits do not trivially reset exposure counts.
+ */
+function normalizeExposureText(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function serializeMarkingRubric(rubric: MarkingRubric): Record<string, unknown> {
+  return {
+    totalMaxPoints: rubric.totalMaxPoints,
+    criteria: [...rubric.criteria]
+      .map((c) => ({
+        id: c.id,
+        description: normalizeCasePreservingText(c.description),
+        maxPoints: c.maxPoints,
+        partialCreditAllowed: c.partialCreditAllowed,
+        partialCreditRules: c.partialCreditRules
+          ? normalizeCasePreservingText(c.partialCreditRules)
+          : '',
+        requiredConcepts: [...c.requiredConcepts].map(normalizeCasePreservingText).sort(),
+        scoringConstraints: c.scoringConstraints
+          ? normalizeCasePreservingText(c.scoringConstraints)
+          : '',
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  };
 }
 
 /**
  * Computes a deterministic, browser-safe canonical content version fingerprint for an
  * AssessmentItem. Distinct from `item.schemaVersion` (which identifies the data contract).
  *
- * Includes prompt/stem text, topic/concept alignment, answer key semantics, and
- * scoring-relevant rubric/checklist semantics so changes to a question or its answer key
- * produce a distinct `itemContentVersion`.
+ * Includes EVERY field that materially affects question meaning, scoring, or interpretation:
+ * - Case-sensitive medical units, symbols, stems, scenarios, and prompts.
+ * - MCQ options and answer key semantics.
+ * - SEQ subquestions, mark allocations, required concepts, and complete markingRubric
+ *   (including partialCreditAllowed, partialCreditRules, scoringConstraints).
+ * - OSCE syntheticScenario, instructions, checklist (including partialCreditMarks, required),
+ *   globalRatingCriteria (including allowScoreOverride, scale bounds, weights),
+ *   criticalActionIds, and complete markingRubric.
  */
 export function computeItemContentVersion(item: AssessmentItem): string {
   const base = {
     itemType: item.itemType,
     topicId: item.topicId,
     conceptIds: [...item.conceptIds].sort(),
-    specialty: normalizeCanonicalText(item.specialty),
+    specialty: normalizeCasePreservingText(item.specialty),
+    intendedDifficulty: item.intendedDifficulty,
+    cognitiveLevel: item.cognitiveLevel,
+    learningObjective: normalizeCasePreservingText(item.learningObjective),
     maxMarks: item.maxMarks,
   };
 
@@ -31,90 +73,108 @@ export function computeItemContentVersion(item: AssessmentItem): string {
   if (item.itemType === 'mcq') {
     const correctOpt = item.options.find((o) => o.id === item.correctOptionId);
     semantics = {
-      stem: normalizeCanonicalText(item.stem),
+      stem: normalizeCasePreservingText(item.stem),
       syntheticVignette: item.syntheticVignette
-        ? normalizeCanonicalText(item.syntheticVignette)
+        ? normalizeCasePreservingText(item.syntheticVignette)
         : '',
       options: [...item.options]
         .map((o) => ({
           id: o.id,
-          label: normalizeCanonicalText(o.label),
-          text: normalizeCanonicalText(o.text),
+          label: normalizeCasePreservingText(o.label),
+          text: normalizeCasePreservingText(o.text),
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
       correctOptionId: item.correctOptionId,
-      correctOptionText: correctOpt ? normalizeCanonicalText(correctOpt.text) : '',
+      correctOptionText: correctOpt ? normalizeCasePreservingText(correctOpt.text) : '',
     };
   } else if (item.itemType === 'seq') {
     semantics = {
-      prompt: normalizeCanonicalText(item.prompt),
-      expectedAnswerOutline: normalizeCanonicalText(item.expectedAnswerOutline),
-      rubric: item.markingRubric.criteria
-        .map((c) => ({
-          id: c.id,
-          description: normalizeCanonicalText(c.description),
-          maxPoints: c.maxPoints,
+      prompt: normalizeCasePreservingText(item.prompt),
+      expectedAnswerOutline: normalizeCasePreservingText(item.expectedAnswerOutline),
+      requiredConcepts: [...item.requiredConcepts].map(normalizeCasePreservingText).sort(),
+      subquestions: [...item.subquestions]
+        .map((s) => ({
+          id: s.id,
+          label: normalizeCasePreservingText(s.label),
+          prompt: normalizeCasePreservingText(s.prompt),
+          maxMarks: s.maxMarks,
+          requiredConcepts: [...s.requiredConcepts].map(normalizeCasePreservingText).sort(),
+          expectedAnswerOutline: s.expectedAnswerOutline
+            ? normalizeCasePreservingText(s.expectedAnswerOutline)
+            : '',
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
+      markingRubric: serializeMarkingRubric(item.markingRubric),
     };
   } else {
     semantics = {
       stationType: item.stationType,
-      candidateInstructions: normalizeCanonicalText(item.candidateInstructions),
-      checklist: item.checklist
+      title: normalizeCasePreservingText(item.title),
+      candidateInstructions: normalizeCasePreservingText(item.candidateInstructions),
+      syntheticScenario: normalizeCasePreservingText(item.syntheticScenario),
+      examinerInstructions: normalizeCasePreservingText(item.examinerInstructions),
+      durationMinutes: item.durationMinutes,
+      criticalActionIds: [...item.criticalActionIds].sort(),
+      checklist: [...item.checklist]
         .map((c) => ({
           id: c.id,
-          description: normalizeCanonicalText(c.description),
+          description: normalizeCasePreservingText(c.description),
           maxMarks: c.maxMarks,
+          partialCreditMarks: c.partialCreditMarks ?? null,
           required: c.required,
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
-      globalRatingCriteria: item.globalRatingCriteria
+      globalRatingCriteria: [...item.globalRatingCriteria]
         .map((g) => ({
           id: g.id,
-          label: normalizeCanonicalText(g.label),
+          label: normalizeCasePreservingText(g.label),
+          description: normalizeCasePreservingText(g.description),
           scaleMin: g.scaleMin,
           scaleMax: g.scaleMax,
           weightMarks: g.weightMarks,
+          allowScoreOverride: Boolean(g.allowScoreOverride),
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
+      markingRubric: serializeMarkingRubric(item.markingRubric),
     };
   }
 
-  const canonicalJson = JSON.stringify({v: 1, base, semantics});
+  const canonicalJson = JSON.stringify({v: 2, base, semantics});
   return `cv-${sha256Hex(canonicalJson).slice(0, 16)}`;
 }
 
 /**
  * Computes a conservative repeated-exposure identity key independent of `item.id` and
- * superficial metadata (e.g. tags, reviewStatus, option IDs). Prevents trivially resetting
- * repeated-item exposure counts by renaming an item ID or editing superficial metadata.
+ * superficial metadata (e.g. tags, reviewStatus, option IDs, minor wording tweaks).
+ * Prevents trivially resetting repeated-item exposure counts by renaming an item ID or
+ * editing superficial metadata.
  */
 export function computeExposureGroupKey(item: AssessmentItem): string {
   let core: Record<string, unknown>;
   if (item.itemType === 'mcq') {
     const correctOpt = item.options.find((o) => o.id === item.correctOptionId);
     core = {
-      stem: normalizeCanonicalText(item.stem),
+      stem: normalizeExposureText(item.stem),
       syntheticVignette: item.syntheticVignette
-        ? normalizeCanonicalText(item.syntheticVignette)
+        ? normalizeExposureText(item.syntheticVignette)
         : '',
-      correctOptionText: correctOpt ? normalizeCanonicalText(correctOpt.text) : '',
+      correctOptionText: correctOpt ? normalizeExposureText(correctOpt.text) : '',
     };
   } else if (item.itemType === 'seq') {
     core = {
-      prompt: normalizeCanonicalText(item.prompt),
-      expectedAnswerOutline: normalizeCanonicalText(item.expectedAnswerOutline),
+      prompt: normalizeExposureText(item.prompt),
+      expectedAnswerOutline: normalizeExposureText(item.expectedAnswerOutline),
     };
   } else {
     core = {
       stationType: item.stationType,
-      candidateInstructions: normalizeCanonicalText(item.candidateInstructions),
+      candidateInstructions: normalizeExposureText(item.candidateInstructions),
+      syntheticScenario: normalizeExposureText(item.syntheticScenario),
     };
   }
 
   const payload = JSON.stringify({
-    v: 1,
+    v: 2,
     itemType: item.itemType,
     topicId: item.topicId,
     core,

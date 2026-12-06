@@ -21,8 +21,11 @@ import {
 import {describe, expect, it} from 'vitest';
 import {
   appendLearningEvent,
+  assertLearnerStateWithinCapacity,
   buildReviewSchedule,
   calculateLearningPriorities,
+  computeExposureGroupKey,
+  computeItemContentVersion,
   computeLearnerProgressSnapshot,
   createInitialReviewState,
   createLearnerKnowledgeState,
@@ -33,6 +36,7 @@ import {
   generateAdaptiveStudyPlan,
   generateLearningRecommendations,
   grantPrerequisiteOverride,
+  importUntrustedPracticeHistory,
   ingestAssessmentAttemptEvidence,
   recordReviewEvent,
   replayLearningHistory,
@@ -40,6 +44,7 @@ import {
   runSyntheticAdaptiveBenchmark,
   selectTargetedReassessmentItems,
   topologicalSortLearningGraph,
+  validateAdaptiveStudyPlan,
   validateLearningGraph,
 } from './index.js';
 
@@ -445,5 +450,339 @@ describe('@medforge/adaptive deterministic engine', () => {
     expect(report.medicallyValidated).toBe(false);
     expect(report.clinicallyValidated).toBe(false);
     expect(report.humanLearningEfficacyProven).toBe(false);
+  });
+
+  it('enforces cumulative learner-state capacity across repeated imports, duplicate imports, and atomic conflict rejection', () => {
+    let sourceState = createLearnerKnowledgeState({learnerId: 'cap-learner', now: FIXED_NOW});
+    const q1 = makeMcq('cap-q1', 'cardiac-anatomy', 'Cardiology', ['c1']);
+    const q2 = makeMcq('cap-q2', 'cardiac-anatomy', 'Cardiology', ['c2']);
+    const q3 = makeMcq('cap-q3', 'cardiac-anatomy', 'Cardiology', ['c3']);
+
+    const makeSingleExport = (attId: string, q: MCQItem) => {
+      const att = submitAssessmentAttempt(
+        startAssessmentAttempt(
+          createAssessmentAttempt({id: attId, title: attId, items: [q], now: FIXED_NOW}),
+          FIXED_NOW,
+        ),
+        [{id: `r-${attId}`, itemType: 'mcq', itemId: q.id, selectedOptionId: 'opt-a'}],
+        FIXED_NOW,
+      );
+      const st = ingestAssessmentAttemptEvidence(sourceState, {
+        attempt: att,
+        assessmentMode: 'practice',
+        now: FIXED_NOW,
+      }).state;
+      return exportLearningHistory(st, {now: FIXED_NOW});
+    };
+
+    const h1 = makeSingleExport('att-cap-1', q1);
+    const h2 = makeSingleExport('att-cap-2', q2);
+    const h3 = makeSingleExport('att-cap-3', q3);
+
+    const bounds = {maxEvents: 10, maxImportedEvidence: 2};
+    let target = createLearnerKnowledgeState({learnerId: 'cap-learner', now: FIXED_NOW});
+
+    // Import 1 & 2 succeed (cumulative imported evidence = 2)
+    target = importUntrustedPracticeHistory(target, h1, {bounds, now: FIXED_NOW}).state;
+    expect(target.importedPracticeEvidenceRecords).toHaveLength(1);
+
+    // Identical duplicate re-import of h1 succeeds idempotently without growing cumulative count
+    const dupRes = importUntrustedPracticeHistory(target, h1, {bounds, now: FIXED_NOW});
+    expect(dupRes.state.importedPracticeEvidenceRecords).toHaveLength(1);
+    expect(dupRes.importedPracticeEvidenceCount).toBe(0);
+
+    target = importUntrustedPracticeHistory(target, h2, {bounds, now: FIXED_NOW}).state;
+    expect(target.importedPracticeEvidenceRecords).toHaveLength(2);
+    expect(() => assertLearnerStateWithinCapacity(target, bounds)).not.toThrow();
+
+    // Conflicting duplicate import of h1 with altered score must throw and preserve target atomically
+    const conflictingH1 = structuredClone(h1);
+    conflictingH1.evidenceRecords[0]!.marksAwarded = 0;
+    conflictingH1.evidenceRecords[0]!.normalizedScore = 0;
+    expect(() =>
+      importUntrustedPracticeHistory(target, conflictingH1, {bounds, now: FIXED_NOW}),
+    ).toThrow(/Conflicting duplicate/i);
+    expect(target.importedPracticeEvidenceRecords).toHaveLength(2);
+
+    // Third individually valid import (1 record) exceeds cumulative maxImportedEvidence (2 -> 3)
+    expect(() => importUntrustedPracticeHistory(target, h3, {bounds, now: FIXED_NOW})).toThrow(
+      /Cumulative imported practice evidence count/i,
+    );
+    expect(target.importedPracticeEvidenceRecords).toHaveLength(2);
+  });
+
+  it('computes complete case-preserving assessment content fingerprints while keeping exposure grouping conservative', () => {
+    // 1. Case-sensitive medical unit distinction (mM vs MM)
+    const mcqLower = makeMcq('unit-1', 'electrolytes', 'Internal Medicine', ['c-k']);
+    const mcqUpper: MCQItem = {
+      ...mcqLower,
+      stem: mcqLower.stem.replace('electrolytes', '5 mM K+'),
+    };
+    const mcqUpperCase: MCQItem = {
+      ...mcqLower,
+      stem: mcqLower.stem.replace('electrolytes', '5 MM K+'),
+    };
+    expect(computeItemContentVersion(mcqUpper)).not.toBe(computeItemContentVersion(mcqUpperCase));
+
+    // Superficial metadata / itemId rename does NOT reset exposureGroupKey
+    const renamed: MCQItem = {
+      ...mcqUpper,
+      id: 'unit-1-renamed',
+      reviewStatus: 'educator-reviewed-prototype',
+    };
+    expect(computeExposureGroupKey(mcqUpper)).toBe(computeExposureGroupKey(renamed));
+
+    // 2. SEQ subquestions & partial-credit rubric semantics change content version
+    const baseSeq: SEQItem = {
+      id: 'seq-fp-1',
+      schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+      itemType: 'seq',
+      specialty: 'Cardiology',
+      topicId: 'hf-management',
+      conceptIds: ['c-gdmt'],
+      learningObjective: 'Outline HFrEF pillars.',
+      objectiveIds: ['obj-1'],
+      intendedDifficulty: 'intermediate',
+      cognitiveLevel: 'apply',
+      maxMarks: 10,
+      estimatedMinutes: 8,
+      evidenceReferences: [],
+      sourceReferences: [],
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      prompt: 'Outline two drug classes in HFrEF.',
+      subquestions: [
+        {id: 'sub-a', label: 'a', prompt: 'Class 1', maxMarks: 5, requiredConcepts: ['ARNI']},
+        {id: 'sub-b', label: 'b', prompt: 'Class 2', maxMarks: 5, requiredConcepts: ['BB']},
+      ],
+      expectedAnswerOutline: 'ARNI/ACEi and beta-blocker.',
+      requiredConcepts: ['ARNI', 'BB'],
+      markingRubric: {
+        id: 'rub-seq-fp',
+        totalMaxPoints: 10,
+        criteria: [
+          {
+            id: 'c1',
+            description: 'Names both classes',
+            maxPoints: 10,
+            partialCreditAllowed: true,
+            partialCreditRules: '5 marks per class',
+            requiredConcepts: ['ARNI', 'BB'],
+            evidenceReferences: [],
+          },
+        ],
+      },
+    };
+    const seqNoPartial: SEQItem = {
+      ...baseSeq,
+      markingRubric: {
+        ...baseSeq.markingRubric,
+        criteria: [{...baseSeq.markingRubric.criteria[0]!, partialCreditAllowed: false}],
+      },
+    };
+    const seqChangedSubAlloc: SEQItem = {
+      ...baseSeq,
+      subquestions: [
+        {...baseSeq.subquestions[0]!, maxMarks: 6},
+        {...baseSeq.subquestions[1]!, maxMarks: 4},
+      ],
+    };
+    expect(computeItemContentVersion(baseSeq)).not.toBe(computeItemContentVersion(seqNoPartial));
+    expect(computeItemContentVersion(baseSeq)).not.toBe(computeItemContentVersion(seqChangedSubAlloc));
+
+    // 3. OSCE syntheticScenario, checklist partialCreditMarks, global allowScoreOverride, criticalActionIds
+    const baseOsce = {
+      id: 'osce-fp-1',
+      schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+      itemType: 'osce' as const,
+      stationType: 'history-taking' as const,
+      title: 'Chest Pain Station',
+      specialty: 'Cardiology',
+      topicId: 'acs',
+      conceptIds: ['c-acs'],
+      learningObjective: 'Take focused chest pain history.',
+      objectiveIds: ['obj-acs'],
+      intendedDifficulty: 'intermediate' as const,
+      cognitiveLevel: 'apply' as const,
+      maxMarks: 10,
+      estimatedMinutes: 8,
+      evidenceReferences: [],
+      sourceReferences: [],
+      contentOrigin: 'synthetic' as const,
+      evidenceVerificationStatus: 'unverified' as const,
+      reviewStatus: 'review-required' as const,
+      medicallyReviewed: false as const,
+      clinicallyValidated: false as const,
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      candidateInstructions: 'Take a focused history.',
+      syntheticScenario: '58-year-old with substernal chest pain for 2 hours.',
+      examinerInstructions: 'Score checklist and global communication.',
+      durationMinutes: 8,
+      checklist: [
+        {
+          id: 'chk-1',
+          description: 'Asks onset and radiation',
+          maxMarks: 6,
+          partialCreditMarks: 3,
+          required: true,
+          evidenceReferences: [],
+        },
+      ],
+      markingRubric: {
+        id: 'rub-osce-fp',
+        totalMaxPoints: 10,
+        criteria: [
+          {
+            id: 'rc-1',
+            description: 'Focused history',
+            maxPoints: 10,
+            partialCreditAllowed: true,
+            requiredConcepts: [],
+            evidenceReferences: [],
+          },
+        ],
+      },
+      globalRatingCriteria: [
+        {
+          id: 'gr-1',
+          label: 'Communication',
+          description: 'Clear empathy',
+          scaleMin: 0,
+          scaleMax: 4,
+          weightMarks: 4,
+          allowScoreOverride: false,
+        },
+      ],
+      criticalActionIds: ['chk-1'],
+    };
+
+    expect(computeItemContentVersion(baseOsce)).not.toBe(
+      computeItemContentVersion({
+        ...baseOsce,
+        syntheticScenario: '62-year-old with pleuritic chest pain for 10 minutes.',
+      }),
+    );
+    expect(computeItemContentVersion(baseOsce)).not.toBe(
+      computeItemContentVersion({
+        ...baseOsce,
+        checklist: [{...baseOsce.checklist[0]!, partialCreditMarks: 2}],
+      }),
+    );
+    expect(computeItemContentVersion(baseOsce)).not.toBe(
+      computeItemContentVersion({
+        ...baseOsce,
+        globalRatingCriteria: [{...baseOsce.globalRatingCriteria[0]!, allowScoreOverride: true}],
+      }),
+    );
+    expect(computeItemContentVersion(baseOsce)).not.toBe(
+      computeItemContentVersion({...baseOsce, criticalActionIds: []}),
+    );
+  });
+
+  it('flags infeasible locked schedules for inadequate breaks, out-of-window sessions, and oversized sessions while preserving locked blocks', () => {
+    const learner = createLearnerKnowledgeState({
+      learnerId: 'sched-adv-1',
+      preferences: {
+        dailyAvailableMinutes: 120,
+        maxSessionMinutes: 45,
+        minBreakMinutes: 15,
+        preferredStudyWindows: [{startTime: '17:00', endTime: '20:00'}],
+      },
+      initialTopics: [{topicId: 'cardiac-anatomy', specialty: 'Cardiology'}],
+      now: FIXED_NOW,
+    });
+
+    // 1. Adjacent locked sessions with only 5m rest (< 15m minBreakMinutes)
+    const noBreakPlan = generateAdaptiveStudyPlan(learner, {
+      planDate: '2026-12-06',
+      lockedSessions: [
+        {
+          id: 'lk-a',
+          topicId: 'cardiac-anatomy',
+          conceptIds: [],
+          title: 'Locked A',
+          sessionType: 'review',
+          startTime: '17:00',
+          endTime: '17:30',
+          durationMinutes: 30,
+          locked: true,
+          rationale: 'Fixed block A',
+        },
+        {
+          id: 'lk-b',
+          topicId: 'cardiac-anatomy',
+          conceptIds: [],
+          title: 'Locked B',
+          sessionType: 'review',
+          startTime: '17:35',
+          endTime: '18:05',
+          durationMinutes: 30,
+          locked: true,
+          rationale: 'Fixed block B',
+        },
+      ],
+      now: FIXED_NOW,
+    });
+    expect(noBreakPlan.feasible).toBe(false);
+    expect(noBreakPlan.sessions).toHaveLength(2);
+    expect(noBreakPlan.feasibilityIssues.some((i) => i.includes('minBreakMinutes'))).toBe(true);
+    // Independent validator MUST reject falsely marking this plan feasible=true
+    const forgedFeasible = validateAdaptiveStudyPlan(
+      {...noBreakPlan, feasible: true},
+      {maxSessionMinutes: 45, minBreakMinutes: 15, permittedWindows: [{start: 1020, end: 1200}]},
+    );
+    expect(forgedFeasible.valid).toBe(false);
+
+    // 2. Locked session outside permitted study window (15:00-15:30 outside 17:00-20:00)
+    const outOfWindowPlan = generateAdaptiveStudyPlan(learner, {
+      planDate: '2026-12-06',
+      lockedSessions: [
+        {
+          id: 'lk-out',
+          topicId: 'cardiac-anatomy',
+          conceptIds: [],
+          title: 'Out of Window',
+          sessionType: 'review',
+          startTime: '15:00',
+          endTime: '15:30',
+          durationMinutes: 30,
+          locked: true,
+          rationale: 'Outside permitted window',
+        },
+      ],
+      now: FIXED_NOW,
+    });
+    expect(outOfWindowPlan.feasible).toBe(false);
+    expect(outOfWindowPlan.sessions.some((s) => s.id === 'lk-out')).toBe(true);
+    expect(
+      outOfWindowPlan.feasibilityIssues.some((i) => i.includes('outside permitted study windows')),
+    ).toBe(true);
+
+    // 3. Oversized locked session (60m > 45m maxSessionMinutes)
+    const oversizedPlan = generateAdaptiveStudyPlan(learner, {
+      planDate: '2026-12-06',
+      lockedSessions: [
+        {
+          id: 'lk-big',
+          topicId: 'cardiac-anatomy',
+          conceptIds: [],
+          title: 'Oversized Session',
+          sessionType: 'review',
+          startTime: '17:00',
+          endTime: '18:00',
+          durationMinutes: 60,
+          locked: true,
+          rationale: 'Exceeds maxSessionMinutes',
+        },
+      ],
+      now: FIXED_NOW,
+    });
+    expect(oversizedPlan.feasible).toBe(false);
+    expect(oversizedPlan.sessions.some((s) => s.id === 'lk-big')).toBe(true);
+    expect(oversizedPlan.feasibilityIssues.some((i) => i.includes('maxSessionMinutes'))).toBe(true);
   });
 });

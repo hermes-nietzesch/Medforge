@@ -2124,6 +2124,7 @@ export function createApp(
           attempt: trusted.attempt,
           assessmentMode: trusted.mode,
           ownerLearnerId: trusted.ownerLearnerId,
+          attemptExpiresAtMs: trusted.expiresAtMs,
         },
       );
       return c.json(result, 200);

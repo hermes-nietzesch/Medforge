@@ -6,6 +6,7 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {
   appendLearningEvent,
+  assertLearnerStateWithinCapacity,
   buildReviewSchedule,
   calculateLearningPriorities,
   computeLearnerProgressSnapshot,
@@ -21,6 +22,7 @@ import {
   recordReviewEvent,
   updateLearnerPreferences,
   type AvailableResourceSummary,
+  type LearnerStateCapacityBounds,
 } from '@medforge/adaptive';
 import {ProviderError} from '@medforge/providers';
 import {
@@ -51,6 +53,8 @@ export interface AdaptiveLearnerStoreOptions {
   maxLearners?: number;
   maxEventsPerLearner?: number;
   maxAttemptBindings?: number;
+  /** Optional explicit per-collection cumulative capacity bounds */
+  capacityBounds?: LearnerStateCapacityBounds;
   ttlMs?: number;
   /** Server-controlled authoritative adaptive policy (learners cannot override) */
   authoritativePolicy?: Partial<AdaptiveLearningPolicy>;
@@ -112,6 +116,7 @@ export class InMemoryAdaptiveLearnerStore {
   private readonly maxLearners: number;
   private readonly maxEventsPerLearner: number;
   private readonly maxAttemptBindings: number;
+  private readonly capacityBounds: Required<Omit<LearnerStateCapacityBounds, 'maxEvidenceRecords'>>;
   private readonly ttlMs: number;
   private readonly authoritativePolicy: AdaptiveLearningPolicy;
   private readonly adminTokenHash?: string;
@@ -125,6 +130,17 @@ export class InMemoryAdaptiveLearnerStore {
       this.maxLearners * 10,
       options.maxAttemptBindings ?? this.maxLearners * 20,
     );
+    const cb = options.capacityBounds ?? {};
+    this.capacityBounds = {
+      maxEvents: cb.maxEvents ?? this.maxEventsPerLearner,
+      maxAuthoritativeEvidence: cb.maxAuthoritativeEvidence ?? this.maxEventsPerLearner,
+      maxImportedEvidence:
+        cb.maxImportedEvidence ?? cb.maxEvidenceRecords ?? this.maxEventsPerLearner,
+      maxReviewCards: cb.maxReviewCards ?? Math.min(500, this.maxEventsPerLearner),
+      maxReviewEvents: cb.maxReviewEvents ?? this.maxEventsPerLearner * 2,
+      maxMasteryUpdates: cb.maxMasteryUpdates ?? this.maxEventsPerLearner * 2,
+      maxPendingEvaluations: cb.maxPendingEvaluations ?? Math.min(500, this.maxEventsPerLearner),
+    };
     this.ttlMs = Math.max(1_000, options.ttlMs ?? 60 * 60 * 1000);
     this.authoritativePolicy = AdaptiveLearningPolicySchema.parse(
       options.authoritativePolicy ?? {},
@@ -301,10 +317,12 @@ export class InMemoryAdaptiveLearnerStore {
       demonstratesAssessmentPerformance: false,
       metadata: input.metadata ?? {},
     };
-    rec.state = appendLearningEvent(rec.state, event, {
+    const candidate = appendLearningEvent(rec.state, event, {
       onDuplicate: 'reject',
       now: nowDateFn,
     }).state;
+    this.assertCumulativeCapacity(candidate);
+    rec.state = candidate;
     return {
       state: structuredClone(rec.state),
       snapshot: computeLearnerProgressSnapshot(rec.state, nowDateFn),
@@ -381,6 +399,7 @@ export class InMemoryAdaptiveLearnerStore {
       attempt: AssessmentAttempt;
       assessmentMode: 'administered' | 'practice';
       ownerLearnerId?: string;
+      attemptExpiresAtMs?: number;
     },
   ) {
     const rec = this.requireAuthorizedRecord(learnerId, learnerToken);
@@ -417,7 +436,6 @@ export class InMemoryAdaptiveLearnerStore {
       }
     }
 
-    this.assertEventCapacity(rec.state, input.attempt.itemSnapshots.length);
     try {
       const res = ingestAssessmentAttemptEvidence(rec.state, {
         attempt: input.attempt,
@@ -425,16 +443,26 @@ export class InMemoryAdaptiveLearnerStore {
         now: () => new Date(this.now()),
       });
 
-      // Commit binding atomically alongside state update
+      // Enforce cumulative capacity across all collections BEFORE committing state or binding
+      this.assertCumulativeCapacity(res.state);
+
+      // Commit binding atomically alongside state update, honoring full attempt lifetime
+      const nowMs = this.now();
+      const targetExpiry = Math.max(
+        rec.expiresAtMs,
+        nowMs + this.ttlMs,
+        input.attemptExpiresAtMs ?? 0,
+      );
       if (!existingBinding) {
-        const nowMs = this.now();
         this.attemptBindings.set(input.attempt.id, {
           attemptId: input.attempt.id,
           learnerId,
           boundAtMs: nowMs,
-          expiresAtMs: Math.max(rec.expiresAtMs, nowMs + this.ttlMs),
+          expiresAtMs: targetExpiry,
           learnerDeleted: false,
         });
+      } else if (targetExpiry > existingBinding.expiresAtMs) {
+        existingBinding.expiresAtMs = targetExpiry;
       }
       rec.state = res.state;
       return {
@@ -566,8 +594,10 @@ export class InMemoryAdaptiveLearnerStore {
         {onDuplicate: 'reject', now: nowDateFn},
       ).state;
 
-      // Commit atomically only after both review state and learning event succeed
-      rec.state = recomputeLearnerMasteryStates(withEvent, nowDateFn().toISOString());
+      const recomputed = recomputeLearnerMasteryStates(withEvent, nowDateFn().toISOString());
+      this.assertCumulativeCapacity(recomputed);
+      // Commit atomically only after review state, learning event, and cumulative capacity checks succeed
+      rec.state = recomputed;
       return {
         state: structuredClone(rec.state),
         schedule: buildReviewSchedule(rec.state.reviewStates, nowDateFn),
@@ -700,24 +730,23 @@ export class InMemoryAdaptiveLearnerStore {
     const rec = this.requireAuthorizedRecord(learnerId, learnerToken);
     try {
       const res = importUntrustedPracticeHistory(rec.state, history, {
-        bounds: {
-          maxEvents: this.maxEventsPerLearner,
-          maxEvidenceRecords: this.maxEventsPerLearner,
-          maxReviewCards: Math.min(500, this.maxEventsPerLearner),
-          maxReviewEvents: this.maxEventsPerLearner * 2,
-          maxMasteryUpdates: this.maxEventsPerLearner * 2,
-        },
+        bounds: this.capacityBounds,
         confirmOverwriteAuthoritative: options.confirmOverwriteAuthoritative,
         now: () => new Date(this.now()),
       });
+      this.assertCumulativeCapacity(res.state);
       rec.state = res.state;
       return structuredClone(rec.state);
     } catch (err) {
+      if (err instanceof ProviderError) throw err;
       const msg = err instanceof Error ? err.message : 'Invalid learning history import.';
       throw new ProviderError({
-        code: msg.includes('exceeds maximum') ? 'LEARNER_HISTORY_LIMIT_EXCEEDED' : 'INVALID_LEARNING_HISTORY',
+        code:
+          msg.includes('exceeds maximum') || msg.includes('capacity')
+            ? 'LEARNER_HISTORY_LIMIT_EXCEEDED'
+            : 'INVALID_LEARNING_HISTORY',
         message: msg,
-        category: 'validation',
+        category: msg.includes('exceeds maximum') || msg.includes('capacity') ? 'rate_limit' : 'validation',
         retryable: false,
       });
     }
@@ -738,11 +767,24 @@ export class InMemoryAdaptiveLearnerStore {
     return {deleted: true, learnerId};
   }
 
-  private assertEventCapacity(state: LearnerKnowledgeState, incomingCount: number): void {
-    if (state.events.length + incomingCount > this.maxEventsPerLearner) {
+  private assertCumulativeCapacity(state: LearnerKnowledgeState): void {
+    try {
+      assertLearnerStateWithinCapacity(state, this.capacityBounds);
+    } catch (err) {
       throw new ProviderError({
         code: 'LEARNER_HISTORY_LIMIT_EXCEEDED',
-        message: `Maximum event history capacity per learner (${this.maxEventsPerLearner}) reached.`,
+        message: err instanceof Error ? err.message : 'Learner state capacity limit reached.',
+        category: 'rate_limit',
+        retryable: false,
+      });
+    }
+  }
+
+  private assertEventCapacity(state: LearnerKnowledgeState, incomingCount: number): void {
+    if (state.events.length + incomingCount > this.capacityBounds.maxEvents) {
+      throw new ProviderError({
+        code: 'LEARNER_HISTORY_LIMIT_EXCEEDED',
+        message: `Maximum event history capacity per learner (${this.capacityBounds.maxEvents}) reached.`,
         category: 'rate_limit',
         retryable: false,
       });

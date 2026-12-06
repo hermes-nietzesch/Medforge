@@ -77,6 +77,7 @@ export {
   generateAdaptiveStudyPlan,
   validateAdaptiveStudyPlan,
   type GenerateAdaptiveStudyPlanOptions,
+  type StudyPlanValidationConstraints,
 } from './scheduling.js';
 
 export {
@@ -86,10 +87,12 @@ export {
 
 export {
   appendLearningEvent,
+  assertLearnerStateWithinCapacity,
   exportLearningHistory,
   importUntrustedPracticeHistory,
   replayLearningHistory,
   type ImportHistoryBounds,
+  type LearnerStateCapacityBounds,
 } from './learningHistory.js';
 
 export {

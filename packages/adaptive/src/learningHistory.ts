@@ -24,21 +24,94 @@ import {createLearnerKnowledgeState} from './learnerModel.js';
 import {round4} from './mastery.js';
 import {createInitialReviewState, recordReviewEvent} from './spacedRepetition.js';
 
-export interface ImportHistoryBounds {
+export interface LearnerStateCapacityBounds {
   maxEvents?: number;
+  maxAuthoritativeEvidence?: number;
+  maxImportedEvidence?: number;
+  /** Alias for maxImportedEvidence kept for backward compatibility */
   maxEvidenceRecords?: number;
   maxReviewCards?: number;
   maxReviewEvents?: number;
   maxMasteryUpdates?: number;
+  maxPendingEvaluations?: number;
 }
 
-const DEFAULT_IMPORT_BOUNDS: Required<ImportHistoryBounds> = {
+export type ImportHistoryBounds = LearnerStateCapacityBounds;
+
+const DEFAULT_CAPACITY_BOUNDS: Required<Omit<LearnerStateCapacityBounds, 'maxEvidenceRecords'>> = {
   maxEvents: 1_000,
-  maxEvidenceRecords: 1_000,
+  maxAuthoritativeEvidence: 1_000,
+  maxImportedEvidence: 1_000,
   maxReviewCards: 500,
   maxReviewEvents: 2_000,
   maxMasteryUpdates: 2_000,
+  maxPendingEvaluations: 500,
 };
+
+/**
+ * Enforces independent cumulative capacity limits on a complete resulting LearnerKnowledgeState
+ * across all 7 bounded collections (learning events, authoritative evidence, quarantined
+ * imported evidence, review cards, review events, mastery updates, and pending evaluations).
+ */
+export function assertLearnerStateWithinCapacity(
+  state: LearnerKnowledgeState,
+  rawBounds: LearnerStateCapacityBounds = {},
+): void {
+  const maxEvents = rawBounds.maxEvents ?? DEFAULT_CAPACITY_BOUNDS.maxEvents;
+  const maxAuthEvidence =
+    rawBounds.maxAuthoritativeEvidence ?? DEFAULT_CAPACITY_BOUNDS.maxAuthoritativeEvidence;
+  const maxImportedEvidence =
+    rawBounds.maxImportedEvidence ??
+    rawBounds.maxEvidenceRecords ??
+    DEFAULT_CAPACITY_BOUNDS.maxImportedEvidence;
+  const maxReviewCards = rawBounds.maxReviewCards ?? DEFAULT_CAPACITY_BOUNDS.maxReviewCards;
+  const maxReviewEvents = rawBounds.maxReviewEvents ?? DEFAULT_CAPACITY_BOUNDS.maxReviewEvents;
+  const maxMasteryUpdates =
+    rawBounds.maxMasteryUpdates ?? DEFAULT_CAPACITY_BOUNDS.maxMasteryUpdates;
+  const maxPendingEvaluations =
+    rawBounds.maxPendingEvaluations ?? DEFAULT_CAPACITY_BOUNDS.maxPendingEvaluations;
+
+  if (state.events.length > maxEvents) {
+    throw new Error(
+      `Cumulative learning events count (${state.events.length}) exceeds maximum capacity (${maxEvents}).`,
+    );
+  }
+  if (state.evidenceRecords.length > maxAuthEvidence) {
+    throw new Error(
+      `Cumulative authoritative evidence count (${state.evidenceRecords.length}) exceeds maximum capacity (${maxAuthEvidence}).`,
+    );
+  }
+  if (state.importedPracticeEvidenceRecords.length > maxImportedEvidence) {
+    throw new Error(
+      `Cumulative imported practice evidence count (${state.importedPracticeEvidenceRecords.length}) exceeds maximum capacity (${maxImportedEvidence}).`,
+    );
+  }
+  const reviewCardCount = Object.keys(state.reviewCards).length;
+  if (reviewCardCount > maxReviewCards) {
+    throw new Error(
+      `Cumulative review cards count (${reviewCardCount}) exceeds maximum capacity (${maxReviewCards}).`,
+    );
+  }
+  const totalReviewEvents = Object.values(state.reviewStates).reduce(
+    (sum, rs) => sum + rs.history.length,
+    0,
+  );
+  if (totalReviewEvents > maxReviewEvents) {
+    throw new Error(
+      `Cumulative review events count (${totalReviewEvents}) exceeds maximum capacity (${maxReviewEvents}).`,
+    );
+  }
+  if (state.masteryUpdates.length > maxMasteryUpdates) {
+    throw new Error(
+      `Cumulative mastery updates count (${state.masteryUpdates.length}) exceeds maximum capacity (${maxMasteryUpdates}).`,
+    );
+  }
+  if (state.pendingManualEvaluationKeys.length > maxPendingEvaluations) {
+    throw new Error(
+      `Cumulative pending manual evaluations count (${state.pendingManualEvaluationKeys.length}) exceeds maximum capacity (${maxPendingEvaluations}).`,
+    );
+  }
+}
 
 function compareIso(a: string, b: string): number {
   const diff = Date.parse(a) - Date.parse(b);
@@ -479,7 +552,17 @@ export function importUntrustedPracticeHistory(
   importedPracticeEvidenceCount: number;
   importedReviewCount: number;
 } {
-  const bounds = {...DEFAULT_IMPORT_BOUNDS, ...(options.bounds ?? {})};
+  const maxEvents = options.bounds?.maxEvents ?? DEFAULT_CAPACITY_BOUNDS.maxEvents;
+  const maxImportedEvidence =
+    options.bounds?.maxImportedEvidence ??
+    options.bounds?.maxEvidenceRecords ??
+    DEFAULT_CAPACITY_BOUNDS.maxImportedEvidence;
+  const maxReviewCards = options.bounds?.maxReviewCards ?? DEFAULT_CAPACITY_BOUNDS.maxReviewCards;
+  const maxReviewEvents =
+    options.bounds?.maxReviewEvents ?? DEFAULT_CAPACITY_BOUNDS.maxReviewEvents;
+  const maxMasteryUpdates =
+    options.bounds?.maxMasteryUpdates ?? DEFAULT_CAPACITY_BOUNDS.maxMasteryUpdates;
+
   const history = LearningHistorySchema.parse(rawHistory);
 
   if (history.learnerId !== existingState.learnerId) {
@@ -488,30 +571,30 @@ export function importUntrustedPracticeHistory(
     );
   }
 
-  // Independent structural size bounds so oversized arrays cannot bypass event limits
-  if (history.events.length > bounds.maxEvents) {
+  // Upfront per-payload structural bounds so oversized payloads fail immediately
+  if (history.events.length > maxEvents) {
     throw new Error(
-      `Imported events count (${history.events.length}) exceeds maximum allowed (${bounds.maxEvents}).`,
+      `Imported events count (${history.events.length}) exceeds maximum allowed (${maxEvents}).`,
     );
   }
-  if (history.evidenceRecords.length > bounds.maxEvidenceRecords) {
+  if (history.evidenceRecords.length > maxImportedEvidence) {
     throw new Error(
-      `Imported evidenceRecords count (${history.evidenceRecords.length}) exceeds maximum allowed (${bounds.maxEvidenceRecords}).`,
+      `Imported evidenceRecords count (${history.evidenceRecords.length}) exceeds maximum allowed (${maxImportedEvidence}).`,
     );
   }
-  if (history.reviewCards.length > bounds.maxReviewCards) {
+  if (history.reviewCards.length > maxReviewCards) {
     throw new Error(
-      `Imported reviewCards count (${history.reviewCards.length}) exceeds maximum allowed (${bounds.maxReviewCards}).`,
+      `Imported reviewCards count (${history.reviewCards.length}) exceeds maximum allowed (${maxReviewCards}).`,
     );
   }
-  if (history.reviewEvents.length > bounds.maxReviewEvents) {
+  if (history.reviewEvents.length > maxReviewEvents) {
     throw new Error(
-      `Imported reviewEvents count (${history.reviewEvents.length}) exceeds maximum allowed (${bounds.maxReviewEvents}).`,
+      `Imported reviewEvents count (${history.reviewEvents.length}) exceeds maximum allowed (${maxReviewEvents}).`,
     );
   }
-  if (history.masteryUpdates.length > bounds.maxMasteryUpdates) {
+  if (history.masteryUpdates.length > maxMasteryUpdates) {
     throw new Error(
-      `Imported masteryUpdates count (${history.masteryUpdates.length}) exceeds maximum allowed (${bounds.maxMasteryUpdates}).`,
+      `Imported masteryUpdates count (${history.masteryUpdates.length}) exceeds maximum allowed (${maxMasteryUpdates}).`,
     );
   }
 
@@ -524,15 +607,15 @@ export function importUntrustedPracticeHistory(
   const nowFn = options.now ?? (() => new Date());
   const validatedEvidence = validateEvidenceCollection(history.evidenceRecords);
 
+  // Work strictly on a deep clone so any conflict or cumulative capacity error is atomic
   const next = structuredClone(existingState);
 
-  // Quarantine imported evidence into importedPracticeEvidenceRecords; never promote to authoritative
-  const existingImportedIds = new Set(
-    next.importedPracticeEvidenceRecords.map((e) => e.evidenceId),
+  // Quarantine imported evidence into importedPracticeEvidenceRecords; reject conflicting duplicates
+  const existingImportedById = new Map(
+    next.importedPracticeEvidenceRecords.map((e) => [e.evidenceId, e]),
   );
   let importedPracticeEvidenceCount = 0;
   for (const ev of validatedEvidence) {
-    if (existingImportedIds.has(ev.evidenceId)) continue;
     const sanitized = MasteryEvidenceSchema.parse({
       ...ev,
       assessmentMode: 'practice',
@@ -541,12 +624,30 @@ export function importUntrustedPracticeHistory(
       reviewStatus: 'review-required',
       isImportedUnverified: true,
     });
+    const prior = existingImportedById.get(sanitized.evidenceId);
+    if (prior) {
+      const conflicts =
+        prior.attemptId !== sanitized.attemptId ||
+        prior.itemId !== sanitized.itemId ||
+        prior.topicId !== sanitized.topicId ||
+        Math.abs(prior.normalizedScore - sanitized.normalizedScore) > 1e-6 ||
+        Math.abs(prior.marksAwarded - sanitized.marksAwarded) > 1e-6 ||
+        Math.abs(prior.marksAvailable - sanitized.marksAvailable) > 1e-6 ||
+        (prior.itemContentVersion ?? prior.itemVersion) !==
+          (sanitized.itemContentVersion ?? sanitized.itemVersion);
+      if (conflicts) {
+        throw new Error(
+          `Conflicting duplicate imported evidence record "${sanitized.evidenceId}" rejected.`,
+        );
+      }
+      continue;
+    }
     next.importedPracticeEvidenceRecords.push(sanitized);
-    existingImportedIds.add(sanitized.evidenceId);
+    existingImportedById.set(sanitized.evidenceId, sanitized);
     importedPracticeEvidenceCount += 1;
   }
 
-  // Sanitize imported learning events (cannot claim verified assessment performance)
+  // Sanitize imported learning events & reject conflicting duplicate eventIds
   const sortedEvents = [...history.events].sort((a, b) => {
     const cmp = compareIso(a.occurredAt, b.occurredAt);
     return cmp !== 0 ? cmp : a.eventId.localeCompare(b.eventId);
@@ -557,18 +658,28 @@ export function importUntrustedPracticeHistory(
       ...ev,
       demonstratesAssessmentPerformance: false,
     });
-    if (!workingState.events.some((e) => e.eventId === sanitizedEv.eventId)) {
-      workingState = appendLearningEvent(workingState, sanitizedEv, {
-        onDuplicate: 'ignore',
-        now: nowFn,
-      }).state;
-    }
+    // appendLearningEvent with onDuplicate: 'ignore' still throws on conflicting duplicates!
+    workingState = appendLearningEvent(workingState, sanitizedEv, {
+      onDuplicate: 'ignore',
+      now: nowFn,
+    }).state;
   }
 
-  // Import review cards and self-reported-only review events
+  // Import review cards & reject conflicting duplicate card metadata
   for (const rawCard of history.reviewCards) {
     const card = ReviewCardSchema.parse(rawCard);
-    if (!workingState.reviewCards[card.id]) {
+    const existingCard = workingState.reviewCards[card.id];
+    if (existingCard) {
+      if (
+        existingCard.topicId !== card.topicId ||
+        existingCard.specialty !== card.specialty ||
+        existingCard.promptSummary !== card.promptSummary
+      ) {
+        throw new Error(
+          `Conflicting duplicate review card definition "${card.id}" during practice history import.`,
+        );
+      }
+    } else {
       workingState.reviewCards[card.id] = card;
     }
     if (!workingState.reviewStates[card.id]) {
@@ -579,9 +690,14 @@ export function importUntrustedPracticeHistory(
     }
   }
 
-  const globalReviewIds = new Set(
-    Object.values(workingState.reviewStates).flatMap((r) => r.processedEventIds),
-  );
+  // Map existing review events globally across all cards to detect cross-card or conflicting duplicates
+  const globalReviewEventById = new Map<string, ReviewEvent>();
+  for (const st of Object.values(workingState.reviewStates)) {
+    for (const h of st.history) {
+      globalReviewEventById.set(h.eventId, h);
+    }
+  }
+
   let importedReviewCount = 0;
   const sortedReviews = [...history.reviewEvents].sort((a, b) => {
     const cmp = compareIso(a.reviewedAt, b.reviewedAt);
@@ -600,20 +716,40 @@ export function importUntrustedPracticeHistory(
         `Imported review event "${rev.eventId}" references missing review card "${rev.cardId}".`,
       );
     }
-    if (globalReviewIds.has(rev.eventId)) continue;
+    const existingGlobal = globalReviewEventById.get(rev.eventId);
+    if (existingGlobal) {
+      const conflicts =
+        existingGlobal.cardId !== rev.cardId ||
+        existingGlobal.quality !== rev.quality ||
+        Date.parse(existingGlobal.reviewedAt) !== Date.parse(rev.reviewedAt);
+      if (conflicts) {
+        throw new Error(
+          `Conflicting or cross-card duplicate review event "${rev.eventId}" rejected during import.`,
+        );
+      }
+      continue;
+    }
+    const otherCardEventIds = new Set<string>();
+    for (const [eid, e] of globalReviewEventById.entries()) {
+      if (e.cardId !== rev.cardId) otherCardEventIds.add(eid);
+    }
     workingState.reviewStates[rev.cardId] = recordReviewEvent(cardState, rev, {
       policy: workingState.policy,
       onDuplicate: 'ignore',
       now: nowFn,
-      globalProcessedEventIds: globalReviewIds,
+      globalProcessedEventIds: otherCardEventIds,
     }).state;
-    globalReviewIds.add(rev.eventId);
+    globalReviewEventById.set(rev.eventId, rev);
     importedReviewCount += 1;
   }
 
   const finalState = LearnerKnowledgeStateSchema.parse(
     recomputeLearnerMasteryStates(workingState, nowFn().toISOString()),
   );
+
+  // Enforce cumulative capacity limits on the COMPLETE resulting learner state after deduplication
+  assertLearnerStateWithinCapacity(finalState, options.bounds);
+
   return {
     state: finalState,
     importedPracticeEvidenceCount,

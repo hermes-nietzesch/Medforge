@@ -21,9 +21,9 @@ The adaptive learning subsystem enforces five security invariants:
 To prevent unbounded memory growth in the in-memory store:
 
 - `ADAPTIVE_MAX_ACTIVE_LEARNERS` (default `500`, configurable in `apps/api/src/config.ts`) caps concurrent learner records; expired records are pruned first, and requests fail closed with `429` if capacity is reached.
-- `ADAPTIVE_MAX_EVENTS_PER_LEARNER` (default `1000`) bounds append-only event history per learner.
-- `ADAPTIVE_LEARNER_TTL_MS` (default `86400000` / 24h) expires idle prototype records.
-- `DELETE /api/v1/adaptive/learners/:id` allows an authenticated learner to immediately purge their in-memory profile, mastery state, review state, and learning history.
+- `ADAPTIVE_MAX_EVENTS_PER_LEARNER` (default `1000`) and cumulative `LearnerStateCapacityBounds` (`assertLearnerStateWithinCapacity`) independently bound learning events, authoritative evidence, quarantined imported evidence, review cards, review events, mastery updates, and pending manual evaluations across **all** mutation and repeated-import paths; any failure rejects atomically without mutating prior learner state.
+- `ADAPTIVE_LEARNER_TTL_MS` (default `86400000` / 24h) expires idle prototype records. Assessment-to-learner ownership bindings (`attemptBindings`) honor `Math.max(learnerExpiresAt, now + ttlMs, attemptExpiresAtMs)` so bindings remain active throughout the corresponding assessment attempt lifetime (and remain tombstoned on learner deletion until expiry).
+- `DELETE /api/v1/adaptive/learners/:id` allows an authenticated learner to immediately purge their in-memory profile, mastery state, review state, and learning history while tombstoning their attempt bindings until expiry.
 
 ## 3. Privacy & Educational Use Boundaries
 

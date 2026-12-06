@@ -271,13 +271,19 @@ export class InMemoryAssessmentAttemptStore {
   getTrustedAttemptForLearner(
     attemptId: string,
     learnerToken: string | undefined,
-  ): {attempt: AssessmentAttempt; mode: 'administered' | 'practice'; ownerLearnerId?: string} {
+  ): {
+    attempt: AssessmentAttempt;
+    mode: 'administered' | 'practice';
+    ownerLearnerId?: string;
+    expiresAtMs: number;
+  } {
     assertAssessmentServerRuntime('getTrustedAttemptForLearner');
     const record = this.requireAuthorizedRecord(attemptId, learnerToken, 'learner');
     return {
       attempt: structuredClone(record.attempt),
       mode: record.mode,
       ownerLearnerId: record.ownerLearnerId,
+      expiresAtMs: record.expiresAtMs,
     };
   }
 
