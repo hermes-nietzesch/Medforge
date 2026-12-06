@@ -342,6 +342,11 @@ export const OSCEGlobalRatingCriterionSchema = z
     scaleMin: z.number().int().nonnegative().default(0),
     scaleMax: z.number().int().positive(),
     weightMarks: z.number().nonnegative().default(0),
+    /**
+     * Authoritative rubric permission controlling whether an examiner may override
+     * the linear global-rating mark formula with an explicit overrideReason.
+     */
+    allowScoreOverride: z.boolean().optional(),
   })
   .superRefine((g, ctx) => {
     if (g.scaleMax <= g.scaleMin) {
@@ -638,7 +643,11 @@ export const ManualEvaluationInputSchema = z.discriminatedUnion('itemType', [
           criterionId: StableIdSchema,
           rating: z.number().nonnegative(),
           awardedMarks: z.number().nonnegative().optional(),
-          allowAuthorizedScoreOverride: z.boolean().optional(),
+          /**
+           * Required whenever awardedMarks deviates from the linear formula AND
+           * authoritative rubric or server policy explicitly permits overrides.
+           */
+          overrideReason: z.string().trim().min(5).max(500).optional(),
           note: z.string().trim().min(1).optional(),
         }),
       )
@@ -654,6 +663,46 @@ export const NegativeMarkingPolicySchema = z.object({
   enabled: z.boolean().default(false),
   incorrectPenaltyRatio: z.number().min(0).max(1).default(0.25),
   floorItemScoreAtZero: z.boolean().default(true),
+});
+
+export const AttemptReusePolicySchema = z.enum(['single-use', 'multi-use']);
+
+export const AssessmentAdministrationPolicySchema = z
+  .object({
+    negativeMarking: NegativeMarkingPolicySchema.optional(),
+    releaseCorrectnessOnSubmit: z.boolean().default(true),
+    releaseExplanationsOnSubmit: z.boolean().default(true),
+    /**
+     * When releaseCorrectnessOnSubmit is false, controls whether aggregate score totals
+     * are still shown to learners (false by default to prevent indirect correctness inference).
+     */
+    releaseAggregateScoreWhenCorrectnessWithheld: z.boolean().default(false),
+    attemptReusePolicy: AttemptReusePolicySchema.default('single-use'),
+    /**
+     * Server-controlled authorization permitting examiners to override weighted OSCE
+     * global-rating formulas when providing an explicit overrideReason.
+     */
+    allowOsceGlobalRatingOverride: z.boolean().default(false),
+  })
+  .superRefine((policy, ctx) => {
+    if (policy.releaseExplanationsOnSubmit && !policy.releaseCorrectnessOnSubmit) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Contradictory result release policy: releaseExplanationsOnSubmit cannot be true when releaseCorrectnessOnSubmit is false.',
+        path: ['releaseExplanationsOnSubmit'],
+      });
+    }
+  });
+
+export const AssessmentScoreOverrideAuditSchema = z.object({
+  itemId: StableIdSchema,
+  criterionId: StableIdSchema,
+  evaluatorId: StableIdSchema,
+  formulaMarks: z.number().nonnegative(),
+  overriddenMarks: z.number().nonnegative(),
+  reason: z.string().trim().min(5).max(500),
+  recordedAt: z.string().datetime({offset: true}),
 });
 
 export const AssessmentItemScoreSchema = z.object({
@@ -675,16 +724,20 @@ export const AssessmentScoreSchema = z.object({
   totalItems: z.number().int().nonnegative(),
   answeredCount: z.number().int().nonnegative(),
   unansweredCount: z.number().int().nonnegative(),
-  autoGradedCorrectCount: z.number().int().nonnegative(),
-  autoGradedIncorrectCount: z.number().int().nonnegative(),
+  /** Nullable when aggregate score disclosure is withheld alongside correctness. */
+  autoGradedCorrectCount: z.number().int().nonnegative().nullable(),
+  /** Nullable when aggregate score disclosure is withheld alongside correctness. */
+  autoGradedIncorrectCount: z.number().int().nonnegative().nullable(),
   pendingManualGradingCount: z.number().int().nonnegative(),
   totalMarksAvailable: z.number().nonnegative(),
   gradedMarksAvailable: z.number().nonnegative(),
-  marksAwarded: z.number(),
-  gradedItemsPercent: z.number().min(0).max(100),
+  /** Nullable when aggregate score disclosure is withheld alongside correctness. */
+  marksAwarded: z.number().nullable(),
+  /** Nullable when aggregate score disclosure is withheld alongside correctness. */
+  gradedItemsPercent: z.number().min(0).max(100).nullable(),
   /**
-   * Explicitly null whenever any SEQ/OSCE item remains pending manual grading so
-   * partial progress is never conflated with zero marks on ungraded items.
+   * Explicitly null whenever any SEQ/OSCE item remains pending manual grading OR
+   * aggregate score disclosure is withheld alongside correctness.
    */
   finalScorePercent: z.number().min(0).max(100).nullable(),
   roundingPrecision: z.number().int().min(0).max(6).default(2),
@@ -696,7 +749,7 @@ export const AssessmentFeedbackSchema = z.object({
   attemptId: StableIdSchema,
   factualResults: z.object({
     gradingStatus: z.enum(['complete', 'partially-graded', 'pending-manual-grading']),
-    marksAwarded: z.number(),
+    marksAwarded: z.number().nullable(),
     totalMarksAvailable: z.number().nonnegative(),
     finalScorePercent: z.number().min(0).max(100).nullable(),
     itemFeedback: z.array(
@@ -723,7 +776,7 @@ export const AssessmentFeedbackSchema = z.object({
         specialty: z.string().trim().min(1),
         gradedItems: z.number().int().nonnegative(),
         pendingManualItems: z.number().int().nonnegative(),
-        marksAwarded: z.number(),
+        marksAwarded: z.number().nullable(),
         gradedMarksAvailable: z.number().nonnegative(),
       }),
     ),
@@ -743,39 +796,53 @@ export const AssessmentAttemptStatusSchema = z.enum([
   'cancelled',
 ]);
 
-export const AssessmentAttemptSchema = z.object({
-  id: StableIdSchema,
-  schemaVersion: z.literal(ASSESSMENT_SCHEMA_VERSION).default(ASSESSMENT_SCHEMA_VERSION),
-  title: z.string().trim().min(1),
-  status: AssessmentAttemptStatusSchema,
-  itemSnapshots: z.array(AssessmentItemSchema).min(1),
-  responses: z.array(AssessmentResponseSchema).default([]),
-  manualEvaluations: z.array(ManualEvaluationInputSchema).default([]),
-  negativeMarking: NegativeMarkingPolicySchema.optional(),
-  releaseExplanationsOnSubmit: z.boolean().default(true),
-  releaseCorrectnessOnSubmit: z.boolean().default(true),
-  evaluationRevisions: z
-    .array(
-      z.object({
-        itemId: StableIdSchema,
-        evaluatorId: StableIdSchema,
-        previousEvaluatorId: StableIdSchema.optional(),
-        reason: z.string().trim().min(1),
-        revisedAt: z.string().datetime({offset: true}),
-      }),
-    )
-    .default([]),
-  createdAt: z.string().datetime({offset: true}),
-  startedAt: z.string().datetime({offset: true}).optional(),
-  submittedAt: z.string().datetime({offset: true}).optional(),
-  evaluatedAt: z.string().datetime({offset: true}).optional(),
-  cancelledAt: z.string().datetime({offset: true}).optional(),
-  elapsedSeconds: z.number().int().nonnegative().optional(),
-  score: AssessmentScoreSchema.optional(),
-  medicallyReviewed: z.literal(false),
-  clinicallyValidated: z.literal(false),
-  disclaimer: z.string().trim().min(1).default(DEFAULT_EDUCATIONAL_DISCLAIMER),
-});
+export const AssessmentAttemptSchema = z
+  .object({
+    id: StableIdSchema,
+    schemaVersion: z.literal(ASSESSMENT_SCHEMA_VERSION).default(ASSESSMENT_SCHEMA_VERSION),
+    title: z.string().trim().min(1),
+    status: AssessmentAttemptStatusSchema,
+    itemSnapshots: z.array(AssessmentItemSchema).min(1),
+    responses: z.array(AssessmentResponseSchema).default([]),
+    manualEvaluations: z.array(ManualEvaluationInputSchema).default([]),
+    negativeMarking: NegativeMarkingPolicySchema.optional(),
+    releaseExplanationsOnSubmit: z.boolean().default(true),
+    releaseCorrectnessOnSubmit: z.boolean().default(true),
+    releaseAggregateScoreWhenCorrectnessWithheld: z.boolean().default(false),
+    allowOsceGlobalRatingOverride: z.boolean().default(false),
+    evaluationRevisions: z
+      .array(
+        z.object({
+          itemId: StableIdSchema,
+          evaluatorId: StableIdSchema,
+          previousEvaluatorId: StableIdSchema.optional(),
+          reason: z.string().trim().min(1),
+          revisedAt: z.string().datetime({offset: true}),
+        }),
+      )
+      .default([]),
+    scoreOverrides: z.array(AssessmentScoreOverrideAuditSchema).default([]),
+    createdAt: z.string().datetime({offset: true}),
+    startedAt: z.string().datetime({offset: true}).optional(),
+    submittedAt: z.string().datetime({offset: true}).optional(),
+    evaluatedAt: z.string().datetime({offset: true}).optional(),
+    cancelledAt: z.string().datetime({offset: true}).optional(),
+    elapsedSeconds: z.number().int().nonnegative().optional(),
+    score: AssessmentScoreSchema.optional(),
+    medicallyReviewed: z.literal(false),
+    clinicallyValidated: z.literal(false),
+    disclaimer: z.string().trim().min(1).default(DEFAULT_EDUCATIONAL_DISCLAIMER),
+  })
+  .superRefine((attempt, ctx) => {
+    if (attempt.releaseExplanationsOnSubmit && !attempt.releaseCorrectnessOnSubmit) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Contradictory result release policy: releaseExplanationsOnSubmit cannot be true when releaseCorrectnessOnSubmit is false.',
+        path: ['releaseExplanationsOnSubmit'],
+      });
+    }
+  });
 
 export const AssessmentValidationFindingSchema = z.object({
   severity: z.enum(['error', 'warning']),
@@ -1008,6 +1075,9 @@ export type OSCEChecklistOutcomeEntry = z.infer<typeof OSCEChecklistOutcomeEntry
 export type AssessmentResponse = z.infer<typeof AssessmentResponseSchema>;
 export type ManualEvaluationInput = z.infer<typeof ManualEvaluationInputSchema>;
 export type NegativeMarkingPolicy = z.infer<typeof NegativeMarkingPolicySchema>;
+export type AttemptReusePolicy = z.infer<typeof AttemptReusePolicySchema>;
+export type AssessmentAdministrationPolicy = z.infer<typeof AssessmentAdministrationPolicySchema>;
+export type AssessmentScoreOverrideAudit = z.infer<typeof AssessmentScoreOverrideAuditSchema>;
 export type AssessmentItemScore = z.infer<typeof AssessmentItemScoreSchema>;
 export type AssessmentScore = z.infer<typeof AssessmentScoreSchema>;
 export type AssessmentFeedback = z.infer<typeof AssessmentFeedbackSchema>;

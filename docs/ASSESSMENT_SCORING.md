@@ -22,14 +22,18 @@ Deterministic scoring, centralized result release projection, and educational an
   - `performed-adequately` MUST award `maxMarks` (contradictory lower `awardedPoints` is rejected).
   - `partially-performed` defaults to `partialCreditMarks ?? maxMarks / 2`, or accepts explicit `awardedPoints` strictly within `(0, maxMarks)`.
 - OSCE evaluations must cover **all** checklist items AND **all** `globalRatingCriteria`. Colliding criterion IDs across `checklist` and `globalRatingCriteria` are rejected at both schema and scoring layers.
-- Weighted global ratings (`weightMarks > 0`) are validated against the linear formula `((rating - scaleMin) / (scaleMax - scaleMin)) * weightMarks` unless `allowAuthorizedScoreOverride: true` is explicitly set.
+- Weighted global ratings (`weightMarks > 0`) are validated against the linear formula `((rating - scaleMin) / (scaleMax - scaleMin)) * weightMarks`. Overriding the formula requires authoritative permission from either the OSCE rubric (`globalRatingCriteria[*].allowScoreOverride: true`) or server-controlled attempt policy (`allowOsceGlobalRatingOverride: true`) **plus** an explicit `overrideReason` (`>= 5` chars) — never a self-authorizing flag in the evaluation payload. Permitted overrides still respect `[0, weightMarks]` bounds and are recorded with server-generated timestamps in `attempt.scoreOverrides`.
 - Internal `examinerNote` is separated from `learnerFeedbackNote` so internal examiner notes are never exposed to learners.
 
 ## Centralized Result Release Policy & Feedback
 
 [`projectAttemptResults`](../packages/assessment/src/feedback.ts) is the single centralized policy gate for both learner and examiner views:
 - Learners are denied results while an attempt is `created`, `in-progress`, or `cancelled`.
-- `releaseCorrectnessOnSubmit` and `releaseExplanationsOnSubmit` are enforced independently; when `releaseCorrectnessOnSubmit: false`, per-item `correct` flags are omitted from learner `AssessmentScore` projections.
+- Contradictory policies (`releaseExplanationsOnSubmit: true` while `releaseCorrectnessOnSubmit: false`) are rejected across schemas, attempt creation, and result projection.
+- When `releaseCorrectnessOnSubmit: false`:
+  - Per-item `marksAwarded` and `isCorrect` are `null`, and `missedObjectiveIds` are withheld.
+  - By default (`releaseAggregateScoreWhenCorrectnessWithheld: false`), aggregate `marksAwarded`, `autoGradedCorrectCount`, `autoGradedIncorrectCount`, `gradedItemsPercent`, `finalScorePercent`, and `specialtySummaries[*].marksAwarded` are **also redacted (`null`)** so single-item or extreme-scoring assessments cannot indirectly leak correctness.
+  - When `releaseAggregateScoreWhenCorrectnessWithheld: true` is explicitly opted into, `policy.aggregateScoreReleased` is `true` and `policy.indirectInferenceRiskNote` explicitly warns that aggregate totals on small, single-item, or all-correct/all-incorrect assessments unavoidably allow indirect inference of per-item correctness.
 - [`generateAssessmentFeedback`](../packages/assessment/src/feedback.ts) separates **factual scored results** (`factualResults`) from non-binding **heuristic study recommendations** (`heuristicStudyRecommendations`), strips `examinerNote` and `examinerInstructions` from learner views, and never claims a single incorrect answer implies incompetence or clinical unfitness.
 
 ## Cohort Analytics & Non-Claims

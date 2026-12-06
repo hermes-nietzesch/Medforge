@@ -25,6 +25,8 @@ export interface CreateAttemptInput {
   negativeMarking?: NegativeMarkingPolicy;
   releaseExplanationsOnSubmit?: boolean;
   releaseCorrectnessOnSubmit?: boolean;
+  releaseAggregateScoreWhenCorrectnessWithheld?: boolean;
+  allowOsceGlobalRatingOverride?: boolean;
   now?: () => Date;
 }
 
@@ -196,7 +198,11 @@ export function createAssessmentAttempt(input: CreateAttemptInput): AssessmentAt
     negativeMarking: input.negativeMarking,
     releaseExplanationsOnSubmit: input.releaseExplanationsOnSubmit ?? true,
     releaseCorrectnessOnSubmit: input.releaseCorrectnessOnSubmit ?? true,
+    releaseAggregateScoreWhenCorrectnessWithheld:
+      input.releaseAggregateScoreWhenCorrectnessWithheld ?? false,
+    allowOsceGlobalRatingOverride: input.allowOsceGlobalRatingOverride ?? false,
     evaluationRevisions: [],
+    scoreOverrides: [],
     createdAt: now().toISOString(),
     medicallyReviewed: false,
     clinicallyValidated: false,
@@ -372,13 +378,41 @@ export function evaluateAssessmentAttempt(
     responses: attempt.responses,
     manualEvaluations: mergedEvaluations,
     negativeMarking: attempt.negativeMarking,
+    allowOsceGlobalRatingOverride: attempt.allowOsceGlobalRatingOverride,
   });
+
+  // Record server-timestamped audit metadata for any authorized OSCE global-rating overrides
+  const nextOverrides = [...(attempt.scoreOverrides ?? [])];
+  for (const nextEval of validated) {
+    if (nextEval.itemType !== 'osce') continue;
+    const station = itemById.get(nextEval.itemId);
+    if (!station || station.itemType !== 'osce') continue;
+    const globalById = new Map(station.globalRatingCriteria.map((g) => [g.id, g]));
+    for (const gr of nextEval.globalRatings) {
+      const def = globalById.get(gr.criterionId);
+      if (!def || def.weightMarks <= 0 || gr.awardedMarks === undefined) continue;
+      const formulaMarks =
+        ((gr.rating - def.scaleMin) / (def.scaleMax - def.scaleMin)) * def.weightMarks;
+      if (Math.abs(gr.awardedMarks - formulaMarks) > 1e-6 && gr.overrideReason) {
+        nextOverrides.push({
+          itemId: station.id,
+          criterionId: def.id,
+          evaluatorId: nextEval.evaluatorId,
+          formulaMarks: Math.round(formulaMarks * 10000) / 10000,
+          overriddenMarks: gr.awardedMarks,
+          reason: gr.overrideReason.trim(),
+          recordedAt: nowIso,
+        });
+      }
+    }
+  }
 
   const allGraded = score.pendingManualGradingCount === 0;
   return AssessmentAttemptSchema.parse({
     ...attempt,
     manualEvaluations: mergedEvaluations,
     evaluationRevisions: newRevisions,
+    scoreOverrides: nextOverrides,
     status: allGraded ? 'evaluated' : 'submitted',
     evaluatedAt: allGraded ? nowIso : attempt.evaluatedAt,
     score,

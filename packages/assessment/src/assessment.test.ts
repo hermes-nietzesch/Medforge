@@ -664,7 +664,7 @@ describe('@medforge/assessment deterministic engine', () => {
 
     const bench = runSyntheticAssessmentQualityBenchmark();
     expect(bench.evaluationScope).toBe('synthetic-software-evaluation-not-clinical-validation');
-    expect(bench.evaluatedCaseCount).toBe(31);
+    expect(bench.evaluatedCaseCount).toBe(36);
     expect(bench.cases.every((c) => c.actualOutcomeMatched)).toBe(true);
     expect(bench.expectedValidAcceptanceRate).toBe(1);
     expect(bench.expectedInvalidRejectionRate).toBe(1);
@@ -741,13 +741,20 @@ describe('@medforge/assessment deterministic engine', () => {
     const learnerView = projectAttemptResults(attempt, {role: 'learner'});
     expect(learnerView.policy.explanationsReleased).toBe(false);
     expect(learnerView.policy.correctnessReleased).toBe(false);
-    expect(learnerView.score.itemScores[0]!.correct).toBeUndefined();
+    expect(learnerView.policy.aggregateScoreReleased).toBe(false);
+    expect(learnerView.score.marksAwarded).toBeNull();
+    expect(learnerView.score.autoGradedCorrectCount).toBeNull();
+    expect(learnerView.score.gradedItemsPercent).toBeNull();
+    expect(learnerView.score.itemScores[0]!.isCorrect).toBeNull();
+    expect(learnerView.feedback.factualResults.marksAwarded).toBeNull();
     expect(JSON.stringify(learnerView)).not.toContain('correctExplanation');
 
     // Examiner view can see full details
     const examinerView = projectAttemptResults(attempt, {role: 'examiner'});
     expect(examinerView.policy.explanationsReleased).toBe(true);
     expect(examinerView.policy.correctnessReleased).toBe(true);
+    expect(examinerView.policy.aggregateScoreReleased).toBe(true);
+    expect(examinerView.score.marksAwarded).toBe(mcq.maxMarks);
 
     // Failed manual evaluation leaves attempt unchanged (upfront atomic validation)
     expect(() =>
@@ -775,7 +782,7 @@ describe('@medforge/assessment deterministic engine', () => {
     ).toThrow(/not-performed/i);
     expect(attempt.manualEvaluations).toHaveLength(0);
 
-    // Authorized global rating override accepted when allowAuthorizedScoreOverride=true, rejected when omitted
+    // OSCE global rating override rejected when authoritative rubric & server policy disallow it
     expect(() =>
       evaluateAssessmentAttempt(attempt, [
         {
@@ -786,27 +793,72 @@ describe('@medforge/assessment deterministic engine', () => {
             {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
             {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
           ],
+          globalRatings: [
+            {criterionId: 'gr-comm', rating: 2, awardedMarks: 2, overrideReason: 'Unauthorized override attempt.'},
+          ],
+        },
+      ]),
+    ).toThrow(/not permitted by the authoritative rubric or server policy/i);
+
+    // When rubric explicitly permits override, overrideReason is required and server-timestamped audit is recorded
+    const rubricOverrideOsce: OSCEStation = {
+      ...osce,
+      globalRatingCriteria: [{...osce.globalRatingCriteria[0]!, allowScoreOverride: true}],
+    };
+    const overrideAttempt = submitAssessmentAttempt(
+      startAssessmentAttempt(
+        createAssessmentAttempt({
+          id: 'att-rubric-override',
+          title: 'Rubric Override Test',
+          items: [mcq, seq, rubricOverrideOsce],
+        }),
+      ),
+      [{id: 'r-ov-1', itemType: 'mcq', itemId: mcq.id, selectedOptionId: 'opt-a'}],
+    );
+    // Missing overrideReason rejected even when rubric permits override
+    expect(() =>
+      evaluateAssessmentAttempt(overrideAttempt, [
+        {
+          itemId: rubricOverrideOsce.id,
+          itemType: 'osce',
+          evaluatorId: 'ex-1',
+          checklistOutcomes: [
+            {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
+            {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
+          ],
           globalRatings: [{criterionId: 'gr-comm', rating: 2, awardedMarks: 2}],
         },
       ]),
-    ).toThrow(/allowAuthorizedScoreOverride/i);
+    ).toThrow(/overrideReason/i);
 
-    const evaluatedOnce = evaluateAssessmentAttempt(attempt, [
-      {
-        itemId: osce.id,
-        itemType: 'osce',
-        evaluatorId: 'ex-1',
-        checklistOutcomes: [
-          {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
-          {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
-        ],
-        globalRatings: [
-          {criterionId: 'gr-comm', rating: 2, awardedMarks: 2, allowAuthorizedScoreOverride: true},
-        ],
-        examinerNote: 'INTERNAL_EXAMINER_ONLY_NOTE',
-        learnerFeedbackNote: 'LEARNER_VISIBLE_NOTE',
-      },
-    ]);
+    const serverClock = new Date('2026-12-06T11:00:00.000Z');
+    const evaluatedOnce = evaluateAssessmentAttempt(
+      overrideAttempt,
+      [
+        {
+          itemId: rubricOverrideOsce.id,
+          itemType: 'osce',
+          evaluatorId: 'ex-1',
+          checklistOutcomes: [
+            {checklistItemId: 'chk-intro', outcome: 'performed-adequately'},
+            {checklistItemId: 'chk-palp', outcome: 'performed-adequately'},
+          ],
+          globalRatings: [
+            {
+              criterionId: 'gr-comm',
+              rating: 2,
+              awardedMarks: 2,
+              overrideReason: 'Examiner panel approved credit for structured safety counseling.',
+            },
+          ],
+          examinerNote: 'INTERNAL_EXAMINER_ONLY_NOTE',
+          learnerFeedbackNote: 'LEARNER_VISIBLE_NOTE',
+        },
+      ],
+      () => serverClock,
+    );
+    expect(evaluatedOnce.scoreOverrides).toHaveLength(1);
+    expect(evaluatedOnce.scoreOverrides[0]!.recordedAt).toBe(serverClock.toISOString());
     const learnerAfterEval = projectAttemptResults(evaluatedOnce, {role: 'learner'});
     expect(JSON.stringify(learnerAfterEval)).not.toContain('INTERNAL_EXAMINER_ONLY_NOTE');
     expect(JSON.stringify(learnerAfterEval)).toContain('LEARNER_VISIBLE_NOTE');

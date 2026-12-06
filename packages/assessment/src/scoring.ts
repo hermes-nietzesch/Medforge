@@ -28,6 +28,11 @@ export interface ScoreAttemptOptions {
   manualEvaluations?: readonly ManualEvaluationInput[];
   negativeMarking?: NegativeMarkingPolicy;
   roundingPrecision?: number;
+  /**
+   * Authoritative server-side policy permitting examiners to override weighted OSCE
+   * global-rating formulas (still requires explicit overrideReason and respects bounds).
+   */
+  allowOsceGlobalRatingOverride?: boolean;
 }
 
 export function scoreMcqItem(
@@ -155,6 +160,7 @@ export function scoreOsceStation(
   station: OSCEStation,
   evaluation: Extract<ManualEvaluationInput, {itemType: 'osce'}> | undefined,
   roundingPrecision = 2,
+  options?: {allowOsceGlobalRatingOverride?: boolean},
 ): AssessmentItemScore {
   if (!evaluation) {
     return {
@@ -286,10 +292,19 @@ export function scoreOsceStation(
         ((gr.rating - def.scaleMin) / (def.scaleMax - def.scaleMin)) * def.weightMarks;
       let awarded = formulaAwarded;
       if (gr.awardedMarks !== undefined) {
-        if (!approxEqual(gr.awardedMarks, formulaAwarded) && !gr.allowAuthorizedScoreOverride) {
-          throw new Error(
-            `Global rating awardedMarks (${gr.awardedMarks}) for "${def.id}" contradicts linear formula (${roundToPrecision(formulaAwarded, 4)}) without allowAuthorizedScoreOverride=true.`,
-          );
+        if (!approxEqual(gr.awardedMarks, formulaAwarded)) {
+          const overridePermitted =
+            def.allowScoreOverride === true || options?.allowOsceGlobalRatingOverride === true;
+          if (!overridePermitted) {
+            throw new Error(
+              `OSCE global rating score override for "${def.id}" (${gr.awardedMarks} vs linear formula ${roundToPrecision(formulaAwarded, 4)}) is not permitted by the authoritative rubric or server policy.`,
+            );
+          }
+          if (!gr.overrideReason || gr.overrideReason.trim().length < 5) {
+            throw new Error(
+              `Explicit overrideReason (minimum 5 characters) is required when overriding the linear global rating formula for "${def.id}".`,
+            );
+          }
         }
         awarded = gr.awardedMarks;
       }
@@ -472,7 +487,9 @@ export function scoreAssessmentAttempt(options: ScoreAttemptOptions): Assessment
       const ev = evalByItemId.get(item.id) as
         | Extract<ManualEvaluationInput, {itemType: 'osce'}>
         | undefined;
-      const scored = scoreOsceStation(item, ev, roundingPrecision);
+      const scored = scoreOsceStation(item, ev, roundingPrecision, {
+        allowOsceGlobalRatingOverride: options.allowOsceGlobalRatingOverride,
+      });
       itemScores.push(scored);
       if (scored.gradingStatus === 'pending-manual-grading') {
         pendingManualGradingCount += 1;

@@ -17,6 +17,7 @@ import {roundToPrecision} from './utils.js';
 export interface GenerateFeedbackOptions {
   releaseExplanations?: boolean;
   releaseCorrectness?: boolean;
+  releaseAggregateScoreWhenCorrectnessWithheld?: boolean;
   role?: 'learner' | 'examiner';
 }
 
@@ -24,6 +25,7 @@ export interface ResultProjectionPolicyOptions {
   role: 'learner' | 'examiner';
   releaseExplanations?: boolean;
   releaseCorrectness?: boolean;
+  releaseAggregateScoreWhenCorrectnessWithheld?: boolean;
 }
 
 export interface ReleasedExplanationProjection {
@@ -43,8 +45,10 @@ export interface ProjectedAttemptResults {
   policy: {
     correctnessReleased: boolean;
     explanationsReleased: boolean;
+    aggregateScoreReleased: boolean;
     examinerNotesVisible: boolean;
     rubricDetailsReleased: boolean;
+    indirectInferenceRiskNote?: string;
   };
   score: AssessmentScore;
   feedback: AssessmentFeedback;
@@ -52,33 +56,51 @@ export interface ProjectedAttemptResults {
   releasedExplanations: ReleasedExplanationProjection[];
 }
 
+const AGGREGATE_INFERENCE_RISK_NOTE =
+  'Aggregate marks remain visible while per-item correctness is withheld. On single-item, very small, or all-correct/all-incorrect assessments, learners may still infer per-item correctness from aggregate totals.';
+
 /**
  * Produces structured educational feedback from an AssessmentAttempt while keeping
  * factual scored outcomes strictly separated from heuristic study recommendations.
  * Never releases answer keys, explanations, or evidence excerpts before submission,
- * and respects separate correctness vs explanation release flags.
+ * respects separate correctness, explanation, and aggregate-score release flags,
+ * and rejects contradictory policies where explanations would reveal withheld correctness.
  */
 export function generateAssessmentFeedback(
   attempt: AssessmentAttempt,
   options: GenerateFeedbackOptions = {},
 ): AssessmentFeedback {
   const role = options.role ?? 'learner';
+  const isExaminer = role === 'examiner';
   const isPostSubmission = attempt.status === 'submitted' || attempt.status === 'evaluated';
-  const releaseExplanations =
-    role === 'examiner'
-      ? (options.releaseExplanations ?? true)
-      : isPostSubmission && (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
-  const releaseCorrectness =
-    role === 'examiner'
-      ? true
-      : isPostSubmission &&
-        (options.releaseCorrectness ?? attempt.releaseCorrectnessOnSubmit ?? true);
+  const releaseCorrectness = isExaminer
+    ? true
+    : isPostSubmission &&
+      (options.releaseCorrectness ?? attempt.releaseCorrectnessOnSubmit ?? true);
+  const releaseExplanations = isExaminer
+    ? (options.releaseExplanations ?? true)
+    : isPostSubmission && (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
+
+  if (!isExaminer && releaseExplanations && !releaseCorrectness) {
+    throw new Error(
+      'Contradictory result release policy: explanations cannot be released while correctness is withheld.',
+    );
+  }
+
+  const releaseAggregateScore =
+    isExaminer ||
+    releaseCorrectness ||
+    (isPostSubmission &&
+      (options.releaseAggregateScoreWhenCorrectnessWithheld ??
+        attempt.releaseAggregateScoreWhenCorrectnessWithheld ??
+        false));
 
   const score = scoreAssessmentAttempt({
     items: attempt.itemSnapshots,
     responses: attempt.responses,
     manualEvaluations: attempt.manualEvaluations,
     negativeMarking: attempt.negativeMarking,
+    allowOsceGlobalRatingOverride: attempt.allowOsceGlobalRatingOverride,
   });
 
   const scoreByItemId = new Map(score.itemScores.map((s) => [s.itemId, s]));
@@ -109,7 +131,7 @@ export function generateAssessmentFeedback(
     const missedItem =
       itemScore.isCorrect === false ||
       (itemScore.marksAwarded !== null && itemScore.marksAwarded < itemScore.marksAvailable);
-    if (missedItem && (releaseCorrectness || releaseExplanations)) {
+    if (missedItem && releaseCorrectness) {
       for (const objId of item.objectiveIds) {
         missedObjectiveSet.add(objId);
       }
@@ -156,7 +178,7 @@ export function generateAssessmentFeedback(
     specialty,
     gradedItems: st.gradedItems,
     pendingManualItems: st.pendingManualItems,
-    marksAwarded: roundToPrecision(st.marksAwarded, 2),
+    marksAwarded: releaseAggregateScore ? roundToPrecision(st.marksAwarded, 2) : null,
     gradedMarksAvailable: roundToPrecision(st.gradedMarksAvailable, 2),
   }));
 
@@ -178,17 +200,25 @@ export function generateAssessmentFeedback(
   ];
   if (!isPostSubmission) {
     warnings.unshift('Explanations and answer keys remain withheld until the attempt is submitted.');
+  } else if (!releaseCorrectness && !releaseAggregateScore) {
+    warnings.unshift(
+      'Per-item correctness, aggregate scores, explanations, and hidden rubric details are withheld by attempt release policy.',
+    );
+  } else if (!releaseCorrectness && releaseAggregateScore) {
+    warnings.unshift(AGGREGATE_INFERENCE_RISK_NOTE);
   } else if (!releaseExplanations) {
-    warnings.unshift('Detailed explanations, answer keys, and hidden rubric breakdowns are withheld by attempt release policy.');
+    warnings.unshift(
+      'Detailed explanations, answer keys, and hidden rubric breakdowns are withheld by attempt release policy.',
+    );
   }
 
   return AssessmentFeedbackSchema.parse({
     attemptId: attempt.id,
     factualResults: {
       gradingStatus: score.gradingStatus,
-      marksAwarded: score.marksAwarded,
+      marksAwarded: releaseAggregateScore ? score.marksAwarded : null,
       totalMarksAvailable: score.totalMarksAvailable,
-      finalScorePercent: score.finalScorePercent,
+      finalScorePercent: releaseAggregateScore ? score.finalScorePercent : null,
       itemFeedback,
       missedObjectiveIds: Array.from(missedObjectiveSet),
       specialtySummaries,
@@ -203,8 +233,9 @@ export function generateAssessmentFeedback(
 
 /**
  * Centralized, explicit result projection policy separating learner vs examiner views,
- * pre-submission vs post-submission states, correctness release vs explanation release,
- * internal examiner notes vs explicit learner-facing feedback, and hidden rubric protection.
+ * pre-submission vs post-submission states, correctness release vs explanation release
+ * vs aggregate score disclosure, internal examiner notes vs explicit learner-facing
+ * feedback, and hidden rubric protection.
  */
 export function projectAttemptResults(
   attempt: AssessmentAttempt,
@@ -220,28 +251,48 @@ export function projectAttemptResults(
     );
   }
 
-  const rawScore = scoreAssessmentAttempt({
-    items: attempt.itemSnapshots,
-    responses: attempt.responses,
-    manualEvaluations: attempt.manualEvaluations,
-    negativeMarking: attempt.negativeMarking,
-  });
-
   const correctnessReleased = isExaminer
     ? true
     : (options.releaseCorrectness ?? attempt.releaseCorrectnessOnSubmit ?? true);
   const explanationsReleased = isExaminer
     ? (options.releaseExplanations ?? true)
     : (options.releaseExplanations ?? attempt.releaseExplanationsOnSubmit);
+
+  if (!isExaminer && explanationsReleased && !correctnessReleased) {
+    throw new Error(
+      'Contradictory result release policy: explanations cannot be released while correctness is withheld.',
+    );
+  }
+
+  const aggregateScoreReleased =
+    isExaminer ||
+    correctnessReleased ||
+    (options.releaseAggregateScoreWhenCorrectnessWithheld ??
+      attempt.releaseAggregateScoreWhenCorrectnessWithheld ??
+      false);
+
   const rubricDetailsReleased = isExaminer || explanationsReleased;
   const examinerNotesVisible = isExaminer;
 
+  const rawScore = scoreAssessmentAttempt({
+    items: attempt.itemSnapshots,
+    responses: attempt.responses,
+    manualEvaluations: attempt.manualEvaluations,
+    negativeMarking: attempt.negativeMarking,
+    allowOsceGlobalRatingOverride: attempt.allowOsceGlobalRatingOverride,
+  });
+
   // Sanitize AssessmentScore for learners so hidden rubric breakdowns, internal examiner notes,
-  // and withheld per-item correctness never leak through raw score objects.
+  // withheld per-item correctness, and (when configured) aggregate totals never leak.
   const projectedScore: AssessmentScore = isExaminer
     ? rawScore
     : AssessmentScoreSchema.parse({
         ...rawScore,
+        autoGradedCorrectCount: aggregateScoreReleased ? rawScore.autoGradedCorrectCount : null,
+        autoGradedIncorrectCount: aggregateScoreReleased ? rawScore.autoGradedIncorrectCount : null,
+        marksAwarded: aggregateScoreReleased ? rawScore.marksAwarded : null,
+        gradedItemsPercent: aggregateScoreReleased ? rawScore.gradedItemsPercent : null,
+        finalScorePercent: aggregateScoreReleased ? rawScore.finalScorePercent : null,
         itemScores: rawScore.itemScores.map((itemScore) => ({
           itemId: itemScore.itemId,
           itemType: itemScore.itemType,
@@ -268,6 +319,7 @@ export function projectAttemptResults(
     role: options.role,
     releaseExplanations: explanationsReleased,
     releaseCorrectness: correctnessReleased,
+    releaseAggregateScoreWhenCorrectnessWithheld: aggregateScoreReleased,
   });
 
   const releasedExplanations: ReleasedExplanationProjection[] = explanationsReleased
@@ -304,8 +356,12 @@ export function projectAttemptResults(
     policy: {
       correctnessReleased,
       explanationsReleased,
+      aggregateScoreReleased,
       examinerNotesVisible,
       rubricDetailsReleased,
+      ...(!correctnessReleased && aggregateScoreReleased
+        ? {indirectInferenceRiskNote: AGGREGATE_INFERENCE_RISK_NOTE}
+        : {}),
     },
     score: projectedScore,
     feedback,

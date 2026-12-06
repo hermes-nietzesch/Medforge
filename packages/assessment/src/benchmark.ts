@@ -969,6 +969,193 @@ export function runSyntheticAssessmentQualityBenchmark(): SyntheticAssessmentQua
     details: `status=${budgetRes.status}, exhausted=${budgetRes.searchBudgetExhausted}`,
   });
 
+  // 32. Contradictory result release policy rejected (explanations=true with correctness=false)
+  let contradictoryReleaseRejected = false;
+  try {
+    createAssessmentAttempt({
+      id: 'bench-contradictory-release',
+      title: 'Contradictory Policy',
+      items: [validMcq],
+      releaseCorrectnessOnSubmit: false,
+      releaseExplanationsOnSubmit: true,
+    });
+  } catch {
+    contradictoryReleaseRejected = true;
+  }
+  cases.push({
+    id: 'case-contradictory-release-policy',
+    category: 'contradictory-release-policy',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: contradictoryReleaseRejected,
+    details: `contradictoryReleaseRejected=${contradictoryReleaseRejected}`,
+  });
+
+  // 33. Single-item withheld correctness redacts aggregate marks by default (no indirect inference)
+  const singleWithheldAttempt = submitAssessmentAttempt(
+    startAssessmentAttempt(
+      createAssessmentAttempt({
+        id: 'bench-single-withheld',
+        title: 'Single Item Withheld',
+        items: [validMcq],
+        releaseCorrectnessOnSubmit: false,
+        releaseExplanationsOnSubmit: false,
+        releaseAggregateScoreWhenCorrectnessWithheld: false,
+      }),
+    ),
+    [{id: 'r-sw-1', itemType: 'mcq', itemId: validMcq.id, selectedOptionId: validMcq.correctOptionId}],
+  );
+  const singleWithheldProj = projectAttemptResults(singleWithheldAttempt, {role: 'learner'});
+  const singleAggregateRedacted =
+    singleWithheldProj.policy.correctnessReleased === false &&
+    singleWithheldProj.policy.aggregateScoreReleased === false &&
+    singleWithheldProj.score.marksAwarded === null &&
+    singleWithheldProj.score.autoGradedCorrectCount === null &&
+    singleWithheldProj.score.gradedItemsPercent === null &&
+    singleWithheldProj.score.finalScorePercent === null &&
+    singleWithheldProj.feedback.factualResults.marksAwarded === null &&
+    singleWithheldProj.feedback.factualResults.specialtySummaries.every(
+      (s) => s.marksAwarded === null,
+    );
+  cases.push({
+    id: 'case-aggregate-score-withheld-single-item',
+    category: 'result-disclosure-consistency',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: singleAggregateRedacted,
+    details: `aggregateScoreReleased=${singleWithheldProj.policy.aggregateScoreReleased}, marksAwarded=${singleWithheldProj.score.marksAwarded}`,
+  });
+
+  // 34. Mixed-item aggregate score opt-in explicitly discloses indirect inference risk
+  const mixedOptInAttempt = submitAssessmentAttempt(
+    startAssessmentAttempt(
+      createAssessmentAttempt({
+        id: 'bench-mixed-aggregate-optin',
+        title: 'Mixed Aggregate Opt-In',
+        items: [validMcq, validSeq],
+        releaseCorrectnessOnSubmit: false,
+        releaseExplanationsOnSubmit: false,
+        releaseAggregateScoreWhenCorrectnessWithheld: true,
+      }),
+    ),
+    [
+      {id: 'r-mo-1', itemType: 'mcq', itemId: validMcq.id, selectedOptionId: validMcq.correctOptionId},
+      {
+        id: 'r-mo-2',
+        itemType: 'seq',
+        itemId: validSeq.id,
+        responseText: 'Wall thickening',
+        subquestionResponses: {},
+      },
+    ],
+  );
+  const mixedOptInProj = projectAttemptResults(mixedOptInAttempt, {role: 'learner'});
+  const mixedInferenceDisclosed =
+    mixedOptInProj.policy.correctnessReleased === false &&
+    mixedOptInProj.policy.aggregateScoreReleased === true &&
+    typeof mixedOptInProj.policy.indirectInferenceRiskNote === 'string' &&
+    mixedOptInProj.score.marksAwarded === 1 &&
+    mixedOptInProj.score.itemScores[0]!.marksAwarded === null &&
+    mixedOptInProj.score.itemScores[0]!.isCorrect === null;
+  cases.push({
+    id: 'case-aggregate-score-inference-disclosure',
+    category: 'result-disclosure-consistency',
+    expectedOutcome: 'isolation-clean',
+    actualOutcomeMatched: mixedInferenceDisclosed,
+    details: `aggregateScoreReleased=${mixedOptInProj.policy.aggregateScoreReleased}, riskNotePresent=${Boolean(mixedOptInProj.policy.indirectInferenceRiskNote)}`,
+  });
+
+  // 35. OSCE global-rating override denied without authoritative rubric or server policy
+  const strictOsceAttempt = submitAssessmentAttempt(
+    startAssessmentAttempt(
+      createAssessmentAttempt({
+        id: 'bench-osce-override-denied',
+        title: 'OSCE Override Denied',
+        items: [weightedOsce],
+        allowOsceGlobalRatingOverride: false,
+      }),
+    ),
+    [],
+  );
+  let unauthOverrideRejected = false;
+  try {
+    evaluateAssessmentAttempt(strictOsceAttempt, [
+      {
+        itemId: weightedOsce.id,
+        itemType: 'osce',
+        evaluatorId: 'ex-1',
+        checklistOutcomes: [
+          {checklistItemId: 'chk-1', outcome: 'performed-adequately'},
+          {checklistItemId: 'chk-2', outcome: 'performed-adequately'},
+        ],
+        globalRatings: [
+          {
+            criterionId: 'gr-1',
+            rating: 2,
+            awardedMarks: 2,
+            overrideReason: 'Attempted unauthorized self-override.',
+          },
+        ],
+      },
+    ]);
+  } catch {
+    unauthOverrideRejected = true;
+  }
+  cases.push({
+    id: 'case-osce-override-rubric-policy-required',
+    category: 'osce-override-policy',
+    expectedOutcome: 'invalid',
+    actualOutcomeMatched: unauthOverrideRejected,
+    details: `unauthOverrideRejected=${unauthOverrideRejected}`,
+  });
+
+  // 36. Authorized OSCE global-rating override records server-timestamped audit metadata
+  const permittedOsceAttempt = submitAssessmentAttempt(
+    startAssessmentAttempt(
+      createAssessmentAttempt({
+        id: 'bench-osce-override-permitted',
+        title: 'OSCE Override Permitted',
+        items: [weightedOsce],
+        allowOsceGlobalRatingOverride: true,
+      }),
+    ),
+    [],
+  );
+  const fixedServerTime = new Date('2026-12-06T10:30:00.000Z');
+  const auditedOsceAttempt = evaluateAssessmentAttempt(
+    permittedOsceAttempt,
+    [
+      {
+        itemId: weightedOsce.id,
+        itemType: 'osce',
+        evaluatorId: 'ex-faculty',
+        checklistOutcomes: [
+          {checklistItemId: 'chk-1', outcome: 'performed-adequately'},
+          {checklistItemId: 'chk-2', outcome: 'performed-adequately'},
+        ],
+        globalRatings: [
+          {
+            criterionId: 'gr-1',
+            rating: 2,
+            awardedMarks: 2,
+            overrideReason: 'Calibration board approved credit for exceptional safety check.',
+          },
+        ],
+      },
+    ],
+    () => fixedServerTime,
+  );
+  const overrideAudited =
+    auditedOsceAttempt.scoreOverrides.length === 1 &&
+    auditedOsceAttempt.scoreOverrides[0]!.recordedAt === fixedServerTime.toISOString() &&
+    auditedOsceAttempt.scoreOverrides[0]!.formulaMarks === 1 &&
+    auditedOsceAttempt.scoreOverrides[0]!.overriddenMarks === 2;
+  cases.push({
+    id: 'case-osce-override-audit-timestamp',
+    category: 'osce-override-policy',
+    expectedOutcome: 'score-match',
+    actualOutcomeMatched: overrideAudited,
+    details: `overrideCount=${auditedOsceAttempt.scoreOverrides.length}, recordedAt=${auditedOsceAttempt.scoreOverrides[0]?.recordedAt ?? 'none'}`,
+  });
+
   const validCases = cases.filter((c) => c.expectedOutcome === 'valid');
   const invalidCases = cases.filter((c) => c.expectedOutcome === 'invalid');
   const evidenceCases = [vMcq, vSeq, vOsce, rUnsup, rFab];

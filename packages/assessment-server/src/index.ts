@@ -11,6 +11,7 @@ export {
 export {
   InMemoryAssessmentDraftStore,
   type AssessmentDraftStoreOptions,
+  type IssuedAttemptAuthorization,
   type StoredDraftSummary,
 } from './draftStore.js';
 export {

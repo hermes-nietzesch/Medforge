@@ -1,6 +1,6 @@
 # Assessment Quality Benchmarks
 
-`runSyntheticAssessmentQualityBenchmark()` in [`@medforge/assessment`](../packages/assessment/src/benchmark.ts) runs a reproducible **31-case** synthetic software verification suite evaluating validation, blueprint assembly, scoring, authorization/isolation invariants, OSCE consistency, manual evaluation revisions, analytics integrity, question-bank mutation safety, and surface-cue heuristics.
+`runSyntheticAssessmentQualityBenchmark()` in [`@medforge/assessment`](../packages/assessment/src/benchmark.ts) runs a reproducible **36-case** synthetic software verification suite evaluating validation, blueprint assembly, scoring, authorization/isolation invariants, OSCE override & consistency policies, manual evaluation revisions, result disclosure consistency, analytics integrity, question-bank mutation safety, and surface-cue heuristics.
 
 > [!WARNING]
 > **Evaluation Scope:** `synthetic-software-evaluation-not-clinical-validation`. All benchmark fixtures are synthetic educational test cases authored alongside the engine (`medicallyValidated: false`, `clinicallyValidated: false`). Passing these cases verifies software invariants—it does **not** establish clinical accuracy, psychometric reliability, or real-world educational efficacy.
@@ -12,16 +12,16 @@ Reproduced via `npx tsx examples/assessment-quality-benchmark.ts` (offline, zero
 | Metric | Measured Value |
 | --- | --- |
 | Evaluation Scope | `synthetic-software-evaluation-not-clinical-validation` |
-| Total Evaluated Cases | `31` |
-| Passed / Failed Cases | `31` passed / `0` failed |
+| Total Evaluated Cases | `36` |
+| Passed / Failed Cases | `36` passed / `0` failed |
 | Expected Valid Acceptance Rate (`3/3`) | `1` (`100%`) |
-| Expected Invalid Rejection Rate (`15/15`) | `1` (`100%`) |
+| Expected Invalid Rejection Rate (`17/17`) | `1` (`100%`) |
 | Evidence Verification Accuracy | `1` (`100%`) |
 | Scoring Correctness Rate | `1` (`100%`) |
 | Answer-Key Isolation Passed | `true` |
 | Medically / Clinically Validated | `false` / `false` |
 
-## Synthetic Case Matrix (31 Cases)
+## Synthetic Case Matrix (36 Cases)
 
 | Case ID | Category | Expected Outcome | Matched | Details |
 | --- | --- | --- | --- | --- |
@@ -56,6 +56,11 @@ Reproduced via `npx tsx examples/assessment-quality-benchmark.ts` (offline, zero
 | `case-same-concept-distractors` | `same-concept-distractors` | `invalid` | Yes | `status=insufficient_source_material, code=INSUFFICIENT_SOURCE_CONCEPTS` |
 | `case-conflicting-duplicate-blueprint-ids` | `conflicting-duplicate-blueprint-ids` | `invalid` | Yes | `status=invalid-input` |
 | `case-blueprint-search-budget-exhaustion` | `blueprint-search-budget-exhaustion` | `invalid` | Yes | `status=search-budget-exhausted, exhausted=true` |
+| `case-contradictory-release-policy` | `contradictory-release-policy` | `invalid` | Yes | `contradictoryReleaseRejected=true` |
+| `case-aggregate-score-withheld-single-item` | `result-disclosure-consistency` | `isolation-clean` | Yes | `aggregateScoreReleased=false, marksAwarded=null` |
+| `case-aggregate-score-inference-disclosure` | `result-disclosure-consistency` | `isolation-clean` | Yes | `aggregateScoreReleased=true, riskNotePresent=true` |
+| `case-osce-override-rubric-policy-required` | `osce-override-policy` | `invalid` | Yes | `unauthOverrideRejected=true` |
+| `case-osce-override-audit-timestamp` | `osce-override-policy` | `score-match` | Yes | `overrideCount=1, recordedAt=2026-12-06T10:30:00.000Z` |
 
 ## Known Heuristic Limitations
 

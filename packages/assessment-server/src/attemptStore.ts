@@ -43,6 +43,8 @@ export interface CreateServerAttemptInput {
   mode?: 'administered' | 'practice';
   releaseExplanationsOnSubmit?: boolean;
   releaseCorrectnessOnSubmit?: boolean;
+  releaseAggregateScoreWhenCorrectnessWithheld?: boolean;
+  allowOsceGlobalRatingOverride?: boolean;
   negativeMarking?: NegativeMarkingPolicy;
 }
 
@@ -170,6 +172,9 @@ export class InMemoryAssessmentAttemptStore {
       negativeMarking: input.negativeMarking,
       releaseExplanationsOnSubmit: input.releaseExplanationsOnSubmit ?? true,
       releaseCorrectnessOnSubmit: input.releaseCorrectnessOnSubmit ?? true,
+      releaseAggregateScoreWhenCorrectnessWithheld:
+        input.releaseAggregateScoreWhenCorrectnessWithheld ?? false,
+      allowOsceGlobalRatingOverride: input.allowOsceGlobalRatingOverride ?? false,
       now: nowDateFn,
     });
     const started = startAssessmentAttempt(created, nowDateFn);

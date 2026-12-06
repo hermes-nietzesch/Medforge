@@ -614,4 +614,133 @@ describe('@medforge/assessment-server', () => {
     clockMs += 15_000;
     expect(draftStore.activeCount).toBe(0);
   });
+
+  it('enforces immutable server draft policies, atomic single-use authorization consumption, expiration, and authorized re-issuance', () => {
+    let clockMs = 1_765_001_000_000;
+    const authorToken = randomBytes(24).toString('hex');
+    const draftStore = new InMemoryAssessmentDraftStore({
+      maxDrafts: 5,
+      ttlMs: 30_000,
+      authorAuthToken: authorToken,
+      now: () => clockMs,
+    });
+    const attemptStore = new InMemoryAssessmentAttemptStore({
+      maxAttempts: 1,
+      ttlMs: 30_000,
+      now: () => clockMs,
+    });
+    const mcq = MCQItemSchema.parse({
+      id: 'mcq-reuse-1',
+      schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+      itemType: 'mcq',
+      specialty: 'Cardiology',
+      topicId: 'heart-failure',
+      learningObjective: 'Identify loop diuretic.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which agent inhibits Na-K-2Cl cotransport?',
+      options: [
+        {id: 'opt-1', label: 'A', text: 'Furosemide'},
+        {id: 'opt-2', label: 'B', text: 'Metoprolol'},
+        {id: 'opt-3', label: 'C', text: 'Lisinopril'},
+      ],
+      correctOptionId: 'opt-1',
+      correctExplanation: 'Furosemide inhibits NKCC2.',
+      distractorExplanations: {},
+      evidenceReferences: [],
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+    });
+
+    // Store draft with immutable server-controlled policy (single-use default, negative marking)
+    const draft = draftStore.storeDraft({
+      title: 'Authoritative Policy Draft',
+      items: [mcq],
+      policy: {
+        negativeMarking: {enabled: true, incorrectPenaltyRatio: 0.5, floorItemScoreAtZero: false},
+        releaseCorrectnessOnSubmit: false,
+        releaseExplanationsOnSubmit: false,
+        releaseAggregateScoreWhenCorrectnessWithheld: false,
+        attemptReusePolicy: 'single-use',
+      },
+    });
+    expect(draft.policy.attemptReusePolicy).toBe('single-use');
+
+    // Mutating returned summary policy does not mutate server-held draft policy
+    draft.policy.releaseCorrectnessOnSubmit = true;
+    const resolvedCheck = draftStore.resolveDraftItems(draft.draftId, draft.draftAccessToken);
+    expect(resolvedCheck.policy.releaseCorrectnessOnSubmit).toBe(false);
+
+    // Failed attempt creation (simulated throw) does NOT consume single-use token
+    expect(() =>
+      draftStore.consumeAuthorizationForAttempt(draft.draftId, draft.draftAccessToken, () => {
+        throw new Error('Simulated capacity failure');
+      }),
+    ).toThrow(/Simulated capacity failure/);
+
+    // Subsequent valid attempt creation succeeds with the still-unconsumed token
+    const created1 = draftStore.consumeAuthorizationForAttempt(
+      draft.draftId,
+      draft.draftAccessToken,
+      (resolved) =>
+        attemptStore.createAttempt({
+          title: resolved.title,
+          items: resolved.items,
+          mode: 'administered',
+          negativeMarking: resolved.policy.negativeMarking,
+          releaseCorrectnessOnSubmit: resolved.policy.releaseCorrectnessOnSubmit,
+          releaseExplanationsOnSubmit: resolved.policy.releaseExplanationsOnSubmit,
+          releaseAggregateScoreWhenCorrectnessWithheld:
+            resolved.policy.releaseAggregateScoreWhenCorrectnessWithheld,
+        }),
+    );
+    expect(created1.attemptId).toBeTruthy();
+
+    // Repeated creation with the same consumed single-use token is rejected
+    expect(() =>
+      draftStore.consumeAuthorizationForAttempt(draft.draftId, draft.draftAccessToken, () => ({
+        attemptId: 'never',
+      })),
+    ).toThrow(/already been consumed/i);
+
+    // Even after submission, reusing the consumed single-use authorization remains blocked
+    const sub = attemptStore.submitAttempt(created1.attemptId, created1.learnerAccessToken, [
+      {id: 'r-1', itemType: 'mcq', itemId: mcq.id, selectedOptionId: 'opt-1'},
+    ]);
+    expect(sub.policy.correctnessReleased).toBe(false);
+    expect(sub.policy.aggregateScoreReleased).toBe(false);
+    expect(sub.score.marksAwarded).toBeNull();
+    expect(() =>
+      draftStore.consumeAuthorizationForAttempt(draft.draftId, draft.draftAccessToken, () => ({
+        attemptId: 'never-post-submit',
+      })),
+    ).toThrow(/already been consumed/i);
+
+    // Separately authorized issuance of a fresh single-use token with shorter TTL
+    const reissued = draftStore.issueAttemptAuthorization(draft.draftId, authorToken, {
+      ttlMs: 5_000,
+    });
+    expect(reissued.draftAccessToken).not.toBe(draft.draftAccessToken);
+
+    // Expired authorization fails closed
+    clockMs += 6_000;
+    expect(() =>
+      draftStore.consumeAuthorizationForAttempt(draft.draftId, reissued.draftAccessToken, () => ({
+        attemptId: 'never-expired',
+      })),
+    ).toThrow(/expired/i);
+
+    // Unconfigured authorAuthToken fails closed on issueAttemptAuthorization
+    const unconfiguredDraftStore = new InMemoryAssessmentDraftStore({now: () => clockMs});
+    const d2 = unconfiguredDraftStore.storeDraft({items: [mcq]});
+    expect(() =>
+      unconfiguredDraftStore.issueAttemptAuthorization(d2.draftId, authorToken),
+    ).toThrow(/not configured/i);
+  });
 });

@@ -106,8 +106,10 @@ export const AssessmentAttemptResultsResponseSchema = z.object({
     .object({
       correctnessReleased: z.boolean(),
       explanationsReleased: z.boolean(),
+      aggregateScoreReleased: z.boolean().optional(),
       examinerNotesVisible: z.boolean(),
       rubricDetailsReleased: z.boolean(),
+      indirectInferenceRiskNote: z.string().optional(),
     })
     .optional(),
   score: AssessmentScoreSchema,
@@ -237,8 +239,6 @@ export async function createAdministeredAttemptApi(
     draftId: string;
     draftAccessToken: string;
     title?: string;
-    releaseExplanationsOnSubmit?: boolean;
-    releaseCorrectnessOnSubmit?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<CreatedServerAttemptResponse> {
@@ -253,8 +253,6 @@ export async function createAdministeredAttemptApi(
       mode: 'administered',
       draftId: payload.draftId,
       title: payload.title,
-      releaseExplanationsOnSubmit: payload.releaseExplanationsOnSubmit,
-      releaseCorrectnessOnSubmit: payload.releaseCorrectnessOnSubmit,
     }),
     signal,
   });

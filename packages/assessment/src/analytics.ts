@@ -172,16 +172,17 @@ export function computeAssessmentPerformanceSummary(
       responses: attempt.responses,
       manualEvaluations: attempt.manualEvaluations,
       negativeMarking: attempt.negativeMarking,
+      allowOsceGlobalRatingOverride: attempt.allowOsceGlobalRatingOverride,
     });
 
     totalAttemptedItems += score.totalItems;
     presentedItemCount += score.totalItems;
     answeredItemCount += score.answeredCount;
-    autoGradedCorrectCount += score.autoGradedCorrectCount;
-    autoGradedIncorrectCount += score.autoGradedIncorrectCount;
+    autoGradedCorrectCount += score.autoGradedCorrectCount ?? 0;
+    autoGradedIncorrectCount += score.autoGradedIncorrectCount ?? 0;
     unansweredCount += score.unansweredCount;
     pendingManualGradingCount += score.pendingManualGradingCount;
-    marksAchieved += score.marksAwarded;
+    marksAchieved += score.marksAwarded ?? 0;
     gradedMarksAvailable += score.gradedMarksAvailable;
     totalMarksAvailable += score.totalMarksAvailable;
 
@@ -337,10 +338,11 @@ export function computeCohortItemAnalysis(
         responses: attempt.responses,
         manualEvaluations: attempt.manualEvaluations,
         negativeMarking: attempt.negativeMarking,
+        allowOsceGlobalRatingOverride: attempt.allowOsceGlobalRatingOverride,
       });
       return {
         attempt,
-        totalPercent: score.gradedItemsPercent,
+        totalPercent: score.gradedItemsPercent ?? 0,
         snapshotById: new Map(attempt.itemSnapshots.map((i) => [i.id, i])),
         responseByItemId: new Map(attempt.responses.map((r) => [r.itemId, r])),
       };

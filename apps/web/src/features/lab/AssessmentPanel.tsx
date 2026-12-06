@@ -264,8 +264,6 @@ export const AssessmentPanel = ({
           draftId: serverDraftRef.draftId,
           draftAccessToken: serverDraftRef.draftAccessToken,
           title: `${specialty || 'Medical'} ${itemType.toUpperCase()} Administered Session`,
-          releaseExplanationsOnSubmit: true,
-          releaseCorrectnessOnSubmit: true,
         },
         signal,
       );
