@@ -1,0 +1,31 @@
+{
+  "name": "@medforge/adaptive",
+  "version": "0.1.0-dev",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@medforge/assessment": "0.1.0-dev",
+    "@medforge/core": "0.2.0-dev",
+    "@medforge/knowledge": "0.1.0-dev",
+    "@medforge/schemas": "0.2.0-dev"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -2149,4 +2149,188 @@ describe('@medforge/api integration tests', () => {
     const unconfEvalBody = (await unconfiguredEval.json()) as {error: {code: string}};
     expect(unconfEvalBody.error.code).toBe('EXAMINER_AUTHORIZATION_NOT_CONFIGURED');
   });
+
+  it('supports Sprint 4 adaptive learner lifecycle, trusted server-side evidence ingestion, forged score rejection, cross-learner isolation, reviews, recommendations, study plans, and deletion', async () => {
+    const authorToken = createEphemeralTestToken();
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ASSESSMENT_AUTHOR_TOKEN: authorToken,
+        ADAPTIVE_MAX_ACTIVE_LEARNERS: '2',
+      }),
+    );
+
+    const createL1 = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        displayLabel: 'Learner Alpha',
+        targetSpecialties: ['Cardiology'],
+        preferences: {dailyAvailableMinutes: 60},
+        initialTopics: [
+          {topicId: 'cardiac-anatomy', specialty: 'Cardiology'},
+          {topicId: 'hf-management', specialty: 'Cardiology'},
+        ],
+      }),
+    });
+    expect(createL1.status).toBe(201);
+    const l1 = (await createL1.json()) as {
+      learnerId: string;
+      learnerAccessToken: string;
+      state: {topicStates: Record<string, {estimatedMastery: number | null}>};
+    };
+    expect(l1.state.topicStates['hf-management']!.estimatedMastery).toBeNull();
+
+    const createL2 = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({displayLabel: 'Learner Beta'}),
+    });
+    expect(createL2.status).toBe(201);
+    const l2 = (await createL2.json()) as {learnerId: string; learnerAccessToken: string};
+
+    const createL3 = await app.request('/api/v1/adaptive/learners', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({displayLabel: 'Learner Gamma'}),
+    });
+    expect(createL3.status).toBe(429);
+
+    const crossRead = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/state`, {
+      headers: {'X-Learner-Token': l2.learnerAccessToken},
+    });
+    expect(crossRead.status).toBe(401);
+
+    const forgedReq = await app.request(
+      `/api/v1/adaptive/learners/${l1.learnerId}/assessment-evidence`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': l1.learnerAccessToken,
+        },
+        body: JSON.stringify({attemptId: 'att-fake', forgedScore: 100}),
+      },
+    );
+    expect(forgedReq.status).toBe(400);
+
+    const mcq = {
+      id: 'mcq-adapt-api-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Cardiology',
+      topicId: 'cardiac-anatomy',
+      conceptIds: ['concept-valves'],
+      learningObjective: 'Identify mitral valve.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 2,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which valve separates LA and LV?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Mitral valve'},
+        {id: 'opt-b', label: 'B', text: 'Tricuspid valve'},
+        {id: 'opt-c', label: 'C', text: 'Aortic valve'},
+      ],
+      correctOptionId: 'opt-a',
+      correctExplanation: 'SECRET_ADAPTIVE_EXPLANATION',
+      distractorExplanations: {},
+      evidenceReferences: [],
+    };
+    const draftRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({items: [mcq]}),
+    });
+    const draft = (await draftRes.json()) as {draftId: string; draftAccessToken: string};
+    const attRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Draft-Token': draft.draftAccessToken},
+      body: JSON.stringify({mode: 'administered', draftId: draft.draftId}),
+    });
+    const att = (await attRes.json()) as {attemptId: string; learnerAccessToken: string};
+    await app.request(`/api/v1/assessment/attempts/${att.attemptId}/submit`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Attempt-Token': att.learnerAccessToken},
+      body: JSON.stringify({
+        responses: [{id: 'r-1', itemType: 'mcq', itemId: mcq.id, selectedOptionId: 'opt-a'}],
+      }),
+    });
+
+    const evRes = await app.request(
+      `/api/v1/adaptive/learners/${l1.learnerId}/assessment-evidence`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Learner-Token': l1.learnerAccessToken,
+          'X-Attempt-Token': att.learnerAccessToken,
+        },
+        body: JSON.stringify({attemptId: att.attemptId}),
+      },
+    );
+    expect(evRes.status).toBe(200);
+    const evRaw = await evRes.text();
+    expect(evRaw).not.toContain('correctOptionId');
+    expect(evRaw).not.toContain('SECRET_ADAPTIVE_EXPLANATION');
+    const evBody = JSON.parse(evRaw) as {acceptedEvidenceIds: string[]};
+    expect(evBody.acceptedEvidenceIds).toHaveLength(1);
+
+    const revRes = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/reviews`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Learner-Token': l1.learnerAccessToken},
+      body: JSON.stringify({
+        card: {
+          id: 'card-api-1',
+          topicId: 'cardiac-anatomy',
+          specialty: 'Cardiology',
+          promptSummary: 'Recall mitral valve.',
+          createdAt: '2026-12-06T12:00:00.000Z',
+        },
+        event: {
+          eventId: 'rev-api-1',
+          cardId: 'card-api-1',
+          quality: 4,
+          outcomeOrigin: 'self-reported-recall',
+          reviewedAt: '2026-12-06T12:05:00.000Z',
+        },
+      }),
+    });
+    expect(revRes.status).toBe(200);
+
+    const recsRes = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/recommendations`, {
+      headers: {'X-Learner-Token': l1.learnerAccessToken},
+    });
+    expect(recsRes.status).toBe(200);
+    const recsBody = (await recsRes.json()) as {recommendations: unknown[]};
+    expect(recsBody.recommendations.length).toBeGreaterThan(0);
+
+    const planRes = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/study-plan`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Learner-Token': l1.learnerAccessToken},
+      body: JSON.stringify({planDate: '2026-12-06'}),
+    });
+    expect(planRes.status).toBe(200);
+
+    const histRes = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/history`, {
+      headers: {'X-Learner-Token': l1.learnerAccessToken},
+    });
+    expect(histRes.status).toBe(200);
+
+    const delRes = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}`, {
+      method: 'DELETE',
+      headers: {'X-Learner-Token': l1.learnerAccessToken},
+    });
+    expect(delRes.status).toBe(200);
+
+    const afterDel = await app.request(`/api/v1/adaptive/learners/${l1.learnerId}/state`, {
+      headers: {'X-Learner-Token': l1.learnerAccessToken},
+    });
+    expect(afterDel.status).toBe(404);
+  });
 });

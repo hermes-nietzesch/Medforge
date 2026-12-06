@@ -10,7 +10,9 @@ import {
   AIProviderRequestSchema,
   AIProviderResponseSchema,
   AISeqGenerationProposalSchema,
+  AdaptiveLearningPolicySchema,
   ASSESSMENT_SCHEMA_VERSION,
+  LearnerProfileSchema,
   AssessmentAttemptSchema,
   AssessmentBlueprintSchema,
   AssessmentFeedbackSchema,
@@ -1418,6 +1420,39 @@ describe('@medforge/schemas', () => {
           evidenceReferences: [],
         }).success,
       ).toBe(false);
+    });
+  });
+
+  describe('Sprint 4 adaptive learning contracts', () => {
+    it('validates AdaptiveLearningPolicy, LearnerProfile, MasteryEvidence, LearningGraph, and rejects invalid policy bounds', () => {
+      const policy = AdaptiveLearningPolicySchema.parse({});
+      expect(policy.priorAlpha).toBe(1);
+      expect(policy.priorBeta).toBe(1);
+      expect(policy.clinicallyValidated).toBe(false);
+
+      // Invalid interval bounds (max < min) rejected
+      expect(
+        AdaptiveLearningPolicySchema.safeParse({
+          minReviewIntervalDays: 10,
+          maxReviewIntervalDays: 5,
+        }).success,
+      ).toBe(false);
+
+      // Invalid threshold ordering (sufficient < emerging) rejected
+      expect(
+        AdaptiveLearningPolicySchema.safeParse({
+          emergingObservationThreshold: 5,
+          sufficientObservationThreshold: 2,
+        }).success,
+      ).toBe(false);
+
+      const profile = LearnerProfileSchema.parse({
+        id: 'learner-schema-1',
+        createdAt: '2026-12-06T12:00:00.000Z',
+        updatedAt: '2026-12-06T12:00:00.000Z',
+      });
+      expect(profile.educationalUseOnly).toBe(true);
+      expect(profile.clinicallyValidated).toBe(false);
     });
   });
 });

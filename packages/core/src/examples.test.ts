@@ -193,4 +193,65 @@ describe('Executable developer examples', () => {
     expect(mockAiOut.simulated).toBe(true);
     expect(mockAiOut.medicallyReviewed).toBe(false);
   }, 30000);
+
+  it('runs all thirteen Sprint 4 deterministic offline adaptive learning examples', () => {
+    const begOut = runExample('examples/adaptive-beginner-init.ts');
+    expect(begOut.example).toBe('adaptive-beginner-init');
+    expect(begOut.unassessedMasteryIsNull).toBe(true);
+    expect(begOut.clinicallyValidated).toBe(false);
+
+    const mcqOut = runExample('examples/adaptive-mcq-evidence.ts');
+    expect(mcqOut.example).toBe('adaptive-mcq-evidence');
+    expect((mcqOut.acceptedEvidenceIds as string[]).length).toBe(1);
+
+    const manOut = runExample('examples/adaptive-manual-evaluation.ts');
+    expect(manOut.example).toBe('adaptive-manual-evaluation');
+    expect(manOut.pendingMasteryIsNull).toBe(true);
+    expect(manOut.pendingCountAfterGrading).toBe(0);
+
+    const revOut = runExample('examples/adaptive-score-revision.ts');
+    expect(revOut.example).toBe('adaptive-score-revision');
+    expect(revOut.activeObservationCount).toBe(1);
+    expect((revOut.supersededEvidenceIds as string[]).length).toBe(1);
+
+    const dupOut = runExample('examples/adaptive-duplicate-detection.ts');
+    expect(dupOut.example).toBe('adaptive-duplicate-detection');
+    expect((dupOut.secondSkippedDuplicates as string[]).length).toBe(1);
+
+    const graphOut = runExample('examples/adaptive-learning-graph.ts');
+    expect(graphOut.example).toBe('adaptive-learning-graph');
+    expect(graphOut.valid).toBe(true);
+    expect(graphOut.recommendedFirstNodeId).toBe('node-cardiac-physiology');
+
+    const gapsOut = runExample('examples/adaptive-knowledge-gaps.ts');
+    expect(gapsOut.example).toBe('adaptive-knowledge-gaps');
+    expect((gapsOut.gapCount as number) > 0).toBe(true);
+
+    const srOut = runExample('examples/adaptive-spaced-repetition.ts');
+    expect(srOut.example).toBe('adaptive-spaced-repetition');
+    expect(srOut.intervalDays).toBe(6);
+
+    const recOut = runExample('examples/adaptive-recommendations.ts');
+    expect(recOut.example).toBe('adaptive-recommendations');
+    expect((recOut.recommendationCount as number) > 0).toBe(true);
+
+    const schedOut = runExample('examples/adaptive-study-schedule.ts');
+    expect(schedOut.example).toBe('adaptive-study-schedule');
+    expect((schedOut.scheduledStudyMinutes as number) <= (schedOut.availableStudyMinutes as number)).toBe(true);
+
+    const reassOut = runExample('examples/adaptive-reassessment.ts');
+    expect(reassOut.example).toBe('adaptive-reassessment');
+    expect(reassOut.answerKeysExposed).toBe(false);
+
+    const repOut = runExample('examples/adaptive-history-replay.ts');
+    expect(repOut.example).toBe('adaptive-history-replay');
+    expect(repOut.exactMatch).toBe(true);
+
+    const benchOut = runExample('examples/adaptive-benchmark.ts');
+    expect(benchOut.example).toBe('adaptive-benchmark');
+    expect(benchOut.evaluatedCaseCount).toBe(12);
+    expect(benchOut.passedCases).toBe(12);
+    expect(benchOut.failedCases).toBe(0);
+    expect(benchOut.humanLearningEfficacyProven).toBe(false);
+  }, 45000);
 });

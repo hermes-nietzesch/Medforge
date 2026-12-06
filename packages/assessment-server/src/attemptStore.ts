@@ -260,6 +260,24 @@ export class InMemoryAssessmentAttemptStore {
     return this.projectRecordResults(record, role);
   }
 
+  /**
+   * Server-only trusted resolution of a learner's own AssessmentAttempt for adaptive
+   * learning evidence ingestion. Verifies learner ownership token (`learnerAccessToken`)
+   * and returns a deep-cloned attempt + mode strictly inside server memory (never
+   * serialized directly to browsers).
+   */
+  getTrustedAttemptForLearner(
+    attemptId: string,
+    learnerToken: string | undefined,
+  ): {attempt: AssessmentAttempt; mode: 'administered' | 'practice'} {
+    assertAssessmentServerRuntime('getTrustedAttemptForLearner');
+    const record = this.requireAuthorizedRecord(attemptId, learnerToken, 'learner');
+    return {
+      attempt: structuredClone(record.attempt),
+      mode: record.mode,
+    };
+  }
+
   private requireAuthorizedRecord(
     attemptId: string,
     token: string | undefined,

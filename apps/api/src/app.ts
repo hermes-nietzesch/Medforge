@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {createSyntheticHeartFailureLearningGraph} from '@medforge/adaptive';
+import {InMemoryAdaptiveLearnerStore} from '@medforge/adaptive-server';
 import {
   assembleAssessmentFromBlueprint,
   validateAssessmentItem,
@@ -33,6 +35,8 @@ import {
 } from '@medforge/providers-server';
 import {
   AIProviderRequestSchema,
+  AdaptiveLearningPolicyPatchSchema,
+  AdaptiveStudySessionSchema,
   AssessmentAdministrationPolicySchema,
   AssessmentBlueprintSchema,
   AssessmentGenerationRequestSchema,
@@ -41,12 +45,17 @@ import {
   DEFAULT_EDUCATIONAL_DISCLAIMER,
   DocumentChunkSchema,
   KnowledgeObjectSchema,
+  LearnerPreferencesSchema,
+  LearningGraphSchema,
   ManualEvaluationInputSchema,
   NegativeMarkingPolicySchema,
   RetrievalQuerySchema,
+  ReviewCardSchema,
+  ReviewEventSchema,
   SourceDocumentSchema,
   StableIdSchema,
   StructuredErrorSchema,
+  TopicIdSchema,
 } from '@medforge/schemas';
 import {Context, Hono} from 'hono';
 import {cors} from 'hono/cors';
@@ -220,12 +229,51 @@ const AssessmentAttemptEvaluateBodySchema = z.object({
   evaluations: z.array(ManualEvaluationInputSchema).min(1).max(200),
 });
 
+const AdaptiveLearnerCreateBodySchema = z.object({
+  learnerId: StableIdSchema.optional(),
+  displayLabel: z.string().trim().min(1).max(80).optional(),
+  trainingStage: z
+    .enum(['pre-clinical', 'clinical-clerkship', 'exam-candidate', 'self-directed'])
+    .optional(),
+  targetSpecialties: z.array(z.string().trim().min(1)).max(20).optional(),
+  preferences: LearnerPreferencesSchema.partial().optional(),
+  policy: AdaptiveLearningPolicyPatchSchema.optional(),
+  initialTopics: z
+    .array(
+      z.object({
+        topicId: TopicIdSchema,
+        specialty: z.string().trim().min(1),
+        status: z.enum(['unknown', 'not-introduced']).optional(),
+      }),
+    )
+    .max(50)
+    .optional(),
+});
+
+const AdaptiveAssessmentEvidenceBodySchema = z
+  .object({
+    attemptId: StableIdSchema,
+  })
+  .strict();
+
+const AdaptiveReviewRecordBodySchema = z.object({
+  card: ReviewCardSchema.optional(),
+  event: ReviewEventSchema,
+});
+
+const AdaptiveStudyPlanBodySchema = z.object({
+  planDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD date'),
+  graph: LearningGraphSchema.optional(),
+  lockedSessions: z.array(AdaptiveStudySessionSchema).max(20).optional(),
+});
+
 function mapProviderErrorStatus(
   error: ProviderError,
 ): 400 | 401 | 403 | 404 | 408 | 409 | 429 | 500 | 502 | 503 | 504 {
   if (
     error.structured.code === 'ATTEMPT_NOT_FOUND' ||
-    error.structured.code === 'DRAFT_NOT_FOUND'
+    error.structured.code === 'DRAFT_NOT_FOUND' ||
+    error.structured.code === 'LEARNER_NOT_FOUND'
   ) {
     return 404;
   }
@@ -244,7 +292,8 @@ function mapProviderErrorStatus(
   if (
     error.structured.code === 'ATTEMPT_UNAUTHORIZED' ||
     error.structured.code === 'DRAFT_UNAUTHORIZED' ||
-    error.structured.code === 'DRAFT_AUTHORIZATION_EXPIRED'
+    error.structured.code === 'DRAFT_AUTHORIZATION_EXPIRED' ||
+    error.structured.code === 'LEARNER_UNAUTHORIZED'
   ) {
     return 401;
   }
@@ -308,6 +357,13 @@ export function createApp(
     examinerAuthToken: config.assessmentExaminerToken,
     now: nowFn,
   });
+  const learnerStore = new InMemoryAdaptiveLearnerStore({
+    maxLearners: config.adaptiveMaxActiveLearners,
+    maxEventsPerLearner: config.adaptiveMaxEventsPerLearner,
+    ttlMs: config.adaptiveLearnerTtlMs,
+    now: nowFn,
+  });
+  const defaultLearningGraph = createSyntheticHeartFailureLearningGraph();
 
   app.use(
     '*',
@@ -316,7 +372,7 @@ export function createApp(
         if (!origin) return null;
         return config.corsAllowedOrigins.includes(origin) ? origin : null;
       },
-      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
       allowHeaders: [
         'Content-Type',
         'Authorization',
@@ -324,6 +380,7 @@ export function createApp(
         'X-Examiner-Token',
         'X-Draft-Token',
         'X-Author-Token',
+        'X-Learner-Token',
       ],
       maxAge: 600,
     }),
@@ -370,6 +427,14 @@ export function createApp(
         'POST /api/v1/assessment/attempts/:id/submit',
         'POST /api/v1/assessment/attempts/:id/evaluate',
         'GET /api/v1/assessment/attempts/:id/results',
+        'POST /api/v1/adaptive/learners',
+        'GET /api/v1/adaptive/learners/:id/state',
+        'POST /api/v1/adaptive/learners/:id/assessment-evidence',
+        'POST /api/v1/adaptive/learners/:id/reviews',
+        'GET /api/v1/adaptive/learners/:id/recommendations',
+        'POST /api/v1/adaptive/learners/:id/study-plan',
+        'GET /api/v1/adaptive/learners/:id/history',
+        'DELETE /api/v1/adaptive/learners/:id',
       ],
       knowledgeTrustBoundary:
         config.nodeEnv === 'production'
@@ -1891,6 +1956,272 @@ export function createApp(
     try {
       const results = attemptStore.getResults(attemptId, token, role);
       return c.json(results, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Sprint 4: Adaptive Learning & Learner Intelligence Endpoints
+  // -------------------------------------------------------------------------
+
+  const consumeAdaptiveReadRateLimit = (c: Context, bucketKey: string) => {
+    const nowMs = nowFn();
+    const globalResult = globalRateLimiter.consume('global', nowMs);
+    if (!globalResult.allowed) {
+      c.header('Retry-After', String(globalResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Server global rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: globalResult.retryAfterSeconds,
+        details: {scope: 'global'},
+      });
+      return c.json({error}, 429);
+    }
+    const rateResult = rateLimiter.consume(bucketKey, nowMs);
+    if (!rateResult.allowed) {
+      c.header('Retry-After', String(rateResult.retryAfterSeconds));
+      const error = StructuredErrorSchema.parse({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Prototype rate limit exceeded. Please wait before retrying.',
+        category: 'rate_limit',
+        retryable: true,
+        retryAfterSeconds: rateResult.retryAfterSeconds,
+        details: {scope: 'identity'},
+      });
+      return c.json({error}, 429);
+    }
+    return null;
+  };
+
+  app.post('/api/v1/adaptive/learners', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    const parsedBody = AdaptiveLearnerCreateBodySchema.safeParse(preflight.json ?? {});
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_LEARNER_REQUEST',
+        message: 'Request payload failed adaptive learner creation schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    try {
+      const created = learnerStore.createLearner(parsedBody.data);
+      return c.json(created, 201);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/v1/adaptive/learners/:id/state', (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+    const rateLimitRes = consumeAdaptiveReadRateLimit(c, boundary.bucketKey);
+    if (rateLimitRes) return rateLimitRes;
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const result = learnerStore.getState(c.req.param('id'), learnerToken);
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/v1/adaptive/learners/:id/assessment-evidence', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    // Strictly accepts ONLY { attemptId } — rejects forged client scores or raw attempt payloads
+    const parsedBody = AdaptiveAssessmentEvidenceBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_ASSESSMENT_EVIDENCE_REQUEST',
+        message:
+          'Assessment evidence ingestion accepts only { attemptId } and resolves trusted scores strictly server-side.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    const attemptToken = c.req.header('x-attempt-token') ?? undefined;
+
+    try {
+      // Verify learner ownership of BOTH the learner record and the assessment attempt
+      learnerStore.getState(c.req.param('id'), learnerToken);
+      const trusted = attemptStore.getTrustedAttemptForLearner(
+        parsedBody.data.attemptId,
+        attemptToken,
+      );
+      const result = learnerStore.ingestTrustedAssessmentAttempt(
+        c.req.param('id'),
+        learnerToken,
+        {attempt: trusted.attempt, assessmentMode: trusted.mode},
+      );
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/v1/adaptive/learners/:id/reviews', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    const parsedBody = AdaptiveReviewRecordBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_REVIEW_REQUEST',
+        message: 'Request payload failed spaced-repetition review event schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const result = learnerStore.recordReview(c.req.param('id'), learnerToken, parsedBody.data);
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/v1/adaptive/learners/:id/recommendations', (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+    const rateLimitRes = consumeAdaptiveReadRateLimit(c, boundary.bucketKey);
+    if (rateLimitRes) return rateLimitRes;
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const result = learnerStore.getRecommendations(c.req.param('id'), learnerToken, {
+        graph: defaultLearningGraph,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/v1/adaptive/learners/:id/study-plan', async (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+
+    const preflight = await readAndRateLimitJson(
+      c,
+      config.maxRequestBodyBytes,
+      boundary.bucketKey,
+    );
+    if (!preflight.ok) return preflight.response;
+
+    const parsedBody = AdaptiveStudyPlanBodySchema.safeParse(preflight.json);
+    if (!parsedBody.success) {
+      const error = StructuredErrorSchema.parse({
+        code: 'INVALID_STUDY_PLAN_REQUEST',
+        message: 'Request payload failed adaptive study plan schema.',
+        category: 'validation',
+        retryable: false,
+        details: {issueCount: parsedBody.error.issues.length},
+      });
+      return c.json({error}, 400);
+    }
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const plan = learnerStore.generateStudyPlan(c.req.param('id'), learnerToken, {
+        planDate: parsedBody.data.planDate,
+        graph: parsedBody.data.graph ?? defaultLearningGraph,
+        lockedSessions: parsedBody.data.lockedSessions,
+      });
+      return c.json({plan}, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/v1/adaptive/learners/:id/history', (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+    const rateLimitRes = consumeAdaptiveReadRateLimit(c, boundary.bucketKey);
+    if (rateLimitRes) return rateLimitRes;
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const history = learnerStore.getHistory(c.req.param('id'), learnerToken);
+      return c.json({history}, 200);
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        return c.json({error: err.structured}, mapProviderErrorStatus(err));
+      }
+      throw err;
+    }
+  });
+
+  app.delete('/api/v1/adaptive/learners/:id', (c) => {
+    const boundary = enforceKnowledgeTrustBoundary(c);
+    if (!boundary.ok) return boundary.response;
+    const rateLimitRes = consumeAdaptiveReadRateLimit(c, boundary.bucketKey);
+    if (rateLimitRes) return rateLimitRes;
+
+    const learnerToken = c.req.header('x-learner-token') ?? undefined;
+    try {
+      const result = learnerStore.deleteLearner(c.req.param('id'), learnerToken);
+      return c.json(result, 200);
     } catch (err) {
       if (err instanceof ProviderError) {
         return c.json({error: err.structured}, mapProviderErrorStatus(err));

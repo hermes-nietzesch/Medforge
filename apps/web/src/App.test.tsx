@@ -1116,4 +1116,213 @@ describe('@medforge/web prototype smoke & Mentor integration tests', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('supports Sprint 4 Dashboard adaptive onboarding workflow and displays foundation-first next action with uncertainty and feasible study plan', async () => {
+    const learnerToken = 'ephemeral-adaptive-test-token';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/api/v1/adaptive/learners')) {
+        return new Response(
+          JSON.stringify({
+            learnerId: 'learner-ui-1',
+            learnerAccessToken: learnerToken,
+            expiresAt: '2026-12-06T15:00:00.000Z',
+            state: {
+              learnerId: 'learner-ui-1',
+              schemaVersion: '1.0.0',
+              algorithmVersion: '1.0.0-beta-bernoulli-sm2',
+              profile: {
+                id: 'learner-ui-1',
+                schemaVersion: '1.0.0',
+                displayLabel: 'Medical Learner',
+                trainingStage: 'pre-clinical',
+                targetSpecialties: ['Cardiology'],
+                preferences: {
+                  dailyAvailableMinutes: 60,
+                  maxSessionMinutes: 45,
+                  minBreakMinutes: 10,
+                  preferredStudyWindows: [],
+                  topicImportanceOverrides: {},
+                  examTargets: [],
+                  allowPrerequisiteSkipOverrides: true,
+                  preferredGoal: 'foundation-building',
+                },
+                createdAt: '2026-12-06T14:00:00.000Z',
+                updatedAt: '2026-12-06T14:00:00.000Z',
+                educationalUseOnly: true,
+                clinicallyValidated: false,
+                disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+              },
+              policy: {
+                schemaVersion: '1.0.0',
+                algorithmVersion: '1.0.0-beta-bernoulli-sm2',
+                priorAlpha: 1,
+                priorBeta: 1,
+                sufficientObservationThreshold: 3,
+                emergingObservationThreshold: 1,
+                itemTypeWeights: {mcq: 1, seq: 1.5, osce: 2},
+                modeWeights: {administered: 1, practice: 0.5},
+                originWeights: {
+                  'educator-reviewed-prototype': 1,
+                  'review-required': 0.65,
+                  synthetic: 0.6,
+                  'ai-generated': 0.5,
+                },
+                repeatedItemDecayFactor: 0.35,
+                maxCountedExposuresPerItem: 2,
+                minReviewIntervalDays: 1,
+                maxReviewIntervalDays: 180,
+                prerequisiteReadinessThreshold: 0.65,
+                maxPrerequisiteChainDepth: 4,
+                priorityWeights: {
+                  knowledgeGap: 0.3,
+                  prerequisiteImportance: 0.2,
+                  examUrgency: 0.15,
+                  overdueReview: 0.15,
+                  learnerImportance: 0.1,
+                  evidenceNeed: 0.1,
+                },
+                clinicallyValidated: false,
+                disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+              },
+              topicStates: {},
+              conceptStates: {},
+              reviewStates: {},
+              evidenceRecords: [],
+              masteryUpdates: [],
+              events: [],
+              pendingManualEvaluationKeys: [],
+              prerequisiteOverrideNodeIds: [],
+              updatedAt: '2026-12-06T14:00:00.000Z',
+              educationalUseOnly: true,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+            snapshot: {
+              learnerId: 'learner-ui-1',
+              capturedAt: '2026-12-06T14:00:00.000Z',
+              algorithmVersion: '1.0.0-beta-bernoulli-sm2',
+              totalTrackedTopics: 2,
+              assessedTopicsCount: 0,
+              unassessedTopicsCount: 2,
+              sufficientEvidenceTopicsCount: 0,
+              pendingManualEvaluationsCount: 0,
+              dueReviewsCount: 0,
+              overdueReviewsCount: 0,
+              totalValidEvidenceCount: 0,
+              administeredEvidenceCount: 0,
+              practiceEvidenceCount: 0,
+              topicStatusCounts: {
+                unknown: 0,
+                'not-introduced': 2,
+                introduced: 0,
+                developing: 0,
+                strengthening: 0,
+                'review-recommended': 0,
+                'strong-observed-performance': 0,
+              },
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          }),
+          {status: 201, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+
+      if (urlStr.includes('/recommendations')) {
+        return new Response(
+          JSON.stringify({
+            recommendations: [
+              {
+                id: 'rec-anat',
+                actionType: 'study-missing-prerequisite',
+                targetKind: 'topic',
+                targetId: 'cardiac-anatomy',
+                specialty: 'Cardiology',
+                title: 'Build foundation: Basic Cardiac Anatomy',
+                priority: 0.81,
+                supportingObservationIds: [],
+                availableResourceIds: [],
+                estimatedDurationMinutes: 20,
+                explanation: {
+                  summary: 'Foundation-first starting topic.',
+                  reasons: ['Start with Basic Cardiac Anatomy before Heart Failure Management.'],
+                  evidenceBasis: 'No assessment observations recorded yet (status: unknown).',
+                  uncertaintyNote: 'High uncertainty (±29%) due to no prior evidence.',
+                },
+                evidenceSufficiency: 'none',
+                uncertainty: 0.2887,
+                overrideEligible: true,
+                algorithmVersion: '1.0.0-beta-bernoulli-sm2',
+                medicallyReviewed: false,
+                clinicallyValidated: false,
+                disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+              },
+            ],
+            gaps: [],
+            priorities: [],
+            reviewSchedule: {
+              asOf: '2026-12-06T14:00:00.000Z',
+              algorithmVersion: '1.0.0-sm2-deterministic',
+              dueCardIds: [],
+              overdueCardIds: [],
+              upcomingCards: [],
+              limitations: ['Heuristic scheduler only.'],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          plan: {
+            id: 'plan-ui-1',
+            schemaVersion: '1.0.0',
+            learnerId: 'learner-ui-1',
+            planDate: '2026-12-06',
+            availableStudyMinutes: 60,
+            scheduledStudyMinutes: 20,
+            scheduledBreakMinutes: 0,
+            sessions: [
+              {
+                id: 'sess-1',
+                topicId: 'cardiac-anatomy',
+                conceptIds: [],
+                title: 'Build foundation: Basic Cardiac Anatomy',
+                sessionType: 'foundational-learning',
+                startTime: '15:00',
+                endTime: '15:20',
+                durationMinutes: 20,
+                locked: false,
+                rationale: 'Foundation-first starting block.',
+              },
+            ],
+            unscheduledTasks: [],
+            tradeOffExplanations: [],
+            algorithmVersion: '1.0.0-beta-bernoulli-sm2',
+            generatedAt: '2026-12-06T14:00:00.000Z',
+            clinicallyValidated: false,
+            disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+          },
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}},
+      );
+    });
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      expect(screen.getByTestId('adaptive-onboarding-form')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', {name: /Start Adaptive Pathway/i}));
+
+      const active = await screen.findByTestId('adaptive-pathway-active');
+      expect(active).toHaveTextContent('Build foundation: Basic Cardiac Anatomy');
+      expect(active).toHaveTextContent('No assessment observations recorded yet');
+      expect(active).toHaveTextContent('20 / 60 min');
+      expect(active).toHaveTextContent('Clinically Validated: No');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

@@ -29,17 +29,25 @@ This roadmap distinguishes **completed work** from **planned future sprints**.
 - `@medforge/knowledge-server`: Server-only in-memory Plain Text / Markdown / `pdfjs-dist` PDF ingestion (content signatures, resource caps, `OCR_REQUIRED` / encrypted / corrupt rejection) and optional `AIOrchestrator` enrichment.
 - `@medforge/api` stateless knowledge endpoints (`/api/v1/knowledge/ingest`, `/retrieve`, `/validate`, `/enrich`) and AI Lab reference UI in `@medforge/web`.
 
-## Sprint 3 — Source-Grounded Medical Assessment Engine (`0.5.0-dev`, Current on `feat/medical-assessment-engine`)
+## Sprint 3 — Source-Grounded Medical Assessment Engine (`0.5.0-dev`, Merged to `main` at `ee26c59`)
 
-**Status:** Complete on branch `feat/medical-assessment-engine` (awaiting independent technical review).
+**Status:** Complete and merged to `main` (`ee26c59`).
 
 - `@medforge/assessment`: Pure deterministic validation, seeded blueprint assembly, `InMemoryQuestionBank`, offline source-grounded MCQ/SEQ/OSCE derivation, `LearnerVisible*` answer-key stripping, attempt lifecycle, MCQ auto-scoring, rubric/OSCE manual evaluation tallying, feedback, cohort analytics, and 14-case synthetic quality benchmark.
-- `@medforge/assessment-server`: Server-only `AIOrchestrator` task integration, PHI + prompt-injection defenses, and `InMemoryAssessmentAttemptStore` enforcing bounded active capacity, TTL expiry, and learner vs examiner role isolation.
+- `@medforge/assessment-server`: Server-only `AIOrchestrator` task integration, PHI + prompt-injection defenses, server-controlled workflow-bound drafts (`InMemoryAssessmentDraftStore`), and `InMemoryAssessmentAttemptStore` enforcing bounded active capacity, TTL expiry, and learner vs examiner role isolation.
 - `@medforge/api` `/api/v1/assessment/*` routes and **Assessment Studio** inside `@medforge/web` AI Lab.
+
+## Sprint 4 — Adaptive Learning & Learner Intelligence Engine (`0.6.0-dev`, Current on `feat/adaptive-learning-engine`)
+
+**Status:** Complete on branch `feat/adaptive-learning-engine` (awaiting independent technical review).
+
+- `@medforge/adaptive`: Pure deterministic Beta-Bernoulli mastery estimation with explicit uncertainty ($\sigma$) and repeated-item decay/capping, validated DAG prerequisite graphs with cycle detection and topological sorting, 8-category knowledge gap detection, bounded idempotent SM-2 spaced repetition, 6-component bounded learning prioritization, explainable recommendations, realistic daily study scheduling extending `@medforge/core`, metadata-only targeted reassessment selection, deterministic learning history replay, and a 12-case synthetic adaptive benchmark suite.
+- `@medforge/adaptive-server`: Server-only `InMemoryAdaptiveLearnerStore` with runtime boundary guards, SHA-256 hashed 192-bit `learnerAccessToken` (`timingSafeEqual`), server-resolved assessment evidence via `@medforge/assessment-server`, practice-only history import safeguards, and bounded capacity/TTL/deletion controls.
+- `@medforge/api` `/api/v1/adaptive/learners/*` routes and beginner onboarding / adaptive pathway dashboard in `@medforge/web`.
 
 ---
 
-## Sprint 4+ — Persistent Storage, User Auth & Clinical Review Workflows (Planned)
+## Sprint 5+ — Persistent Storage, User Auth & Clinical Review Workflows (Planned)
 
-- Introduce persistent storage for study plans, ingested materials, question banks, and longitudinal learner assessment histories.
-- Add full authenticated user sessions, distributed rate/attempt stores, OCR for scanned PDFs, and faculty review workflows beyond prototype `clinicallyValidated: false`.
+- Introduce persistent storage for study plans, ingested materials, question banks, and longitudinal learner assessment & adaptive histories.
+- Add full authenticated user sessions, distributed rate/attempt/learner stores, OCR for scanned PDFs, and faculty review workflows beyond prototype `clinicallyValidated: false`.

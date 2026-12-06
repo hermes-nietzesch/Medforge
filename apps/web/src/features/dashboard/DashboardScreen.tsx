@@ -6,6 +6,7 @@
 import {motion} from 'motion/react';
 import {ArrowRight, Brain, CheckCircle2, Zap} from 'lucide-react';
 import {StatusBadge} from '../../components/StatusBadge';
+import {AdaptivePathwayCard} from './AdaptivePathwayCard';
 import {
   DASHBOARD_DEMO_METRICS,
   DASHBOARD_DEMO_TASKS,
@@ -20,6 +21,8 @@ export const DashboardScreen = () => {
       exit={{opacity: 0, y: -20}}
       className="max-w-md mx-auto px-6 pt-6 space-y-6 pb-32"
     >
+      <AdaptivePathwayCard />
+
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">
           <span className="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">

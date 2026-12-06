@@ -54,6 +54,9 @@ const RawServerEnvSchema = z.object({
   ASSESSMENT_ATTEMPT_TTL_MS: z.coerce.number().int().min(5000).max(86400000).default(1800000),
   ASSESSMENT_MAX_ACTIVE_DRAFTS: z.coerce.number().int().min(1).max(1000).default(100),
   ASSESSMENT_DRAFT_TTL_MS: z.coerce.number().int().min(5000).max(86400000).default(1800000),
+  ADAPTIVE_MAX_ACTIVE_LEARNERS: z.coerce.number().int().min(1).max(1000).default(100),
+  ADAPTIVE_MAX_EVENTS_PER_LEARNER: z.coerce.number().int().min(10).max(10000).default(1000),
+  ADAPTIVE_LEARNER_TTL_MS: z.coerce.number().int().min(5000).max(86400000).default(3600000),
 });
 
 export interface ServerConfig {
@@ -84,6 +87,9 @@ export interface ServerConfig {
   assessmentAttemptTtlMs: number;
   assessmentMaxActiveDrafts: number;
   assessmentDraftTtlMs: number;
+  adaptiveMaxActiveLearners: number;
+  adaptiveMaxEventsPerLearner: number;
+  adaptiveLearnerTtlMs: number;
 }
 
 /**
@@ -119,6 +125,9 @@ export function loadServerConfig(
     ASSESSMENT_ATTEMPT_TTL_MS: env.ASSESSMENT_ATTEMPT_TTL_MS || undefined,
     ASSESSMENT_MAX_ACTIVE_DRAFTS: env.ASSESSMENT_MAX_ACTIVE_DRAFTS || undefined,
     ASSESSMENT_DRAFT_TTL_MS: env.ASSESSMENT_DRAFT_TTL_MS || undefined,
+    ADAPTIVE_MAX_ACTIVE_LEARNERS: env.ADAPTIVE_MAX_ACTIVE_LEARNERS || undefined,
+    ADAPTIVE_MAX_EVENTS_PER_LEARNER: env.ADAPTIVE_MAX_EVENTS_PER_LEARNER || undefined,
+    ADAPTIVE_LEARNER_TTL_MS: env.ADAPTIVE_LEARNER_TTL_MS || undefined,
   });
 
   if (!parsed.success) {
@@ -204,5 +213,8 @@ export function loadServerConfig(
     assessmentAttemptTtlMs: parsed.data.ASSESSMENT_ATTEMPT_TTL_MS,
     assessmentMaxActiveDrafts: parsed.data.ASSESSMENT_MAX_ACTIVE_DRAFTS,
     assessmentDraftTtlMs: parsed.data.ASSESSMENT_DRAFT_TTL_MS,
+    adaptiveMaxActiveLearners: parsed.data.ADAPTIVE_MAX_ACTIVE_LEARNERS,
+    adaptiveMaxEventsPerLearner: parsed.data.ADAPTIVE_MAX_EVENTS_PER_LEARNER,
+    adaptiveLearnerTtlMs: parsed.data.ADAPTIVE_LEARNER_TTL_MS,
   };
 }

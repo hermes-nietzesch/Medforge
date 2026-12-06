@@ -24,6 +24,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
+    "@medforge/adaptive": "*",
+    "@medforge/adaptive-server": "*",
     "@medforge/assessment": "*",
     "@medforge/assessment-server": "*",
     "@medforge/core": "*",
