@@ -6,8 +6,8 @@
 
 | Field | Value |
 | --- | --- |
-| **Release Candidate Version** | `v0.1.0-alpha.1` |
-| **Base `main` Merge SHA (Sprint 5)** | `15fd92c7d9b22811f514058631f3e447ef6e7afa` |
+| **Release Version** | `v0.1.0-alpha.1` (alpha pre-release) |
+| **Evaluated Application Source Commit (`main`)** | `15fd92c7d9b22811f514058631f3e447ef6e7afa` (subsequent commits on `feat/open-source-release` are documentation, templates, branding, and release-evidence artifacts only) |
 | **Workspace Count** | `13` (`2` apps + `11` packages) |
 | **Machine-Readable Reports** | [`v0.1.0-alpha.1-evaluation-report.json`](./reports/v0.1.0-alpha.1-evaluation-report.json) · [`v0.1.0-alpha.1-evaluation-report.csv`](./reports/v0.1.0-alpha.1-evaluation-report.csv) · [`v0.1.0-alpha.1-evaluation-report.md`](./reports/v0.1.0-alpha.1-evaluation-report.md) |
 | **Medically Reviewed** | `false` (`0 / 64` cases independently reviewed) |
@@ -40,7 +40,7 @@
 
 | Suite | Result | Scope & Non-Claim |
 | --- | --- | --- |
-| **Knowledge Retrieval Benchmark (`@medforge/knowledge`)** | `10` synthetic queries across `8` synthetic docs passing | Lexical BM25 retrieval software verification only |
+| **Knowledge Retrieval Benchmark (`@medforge/knowledge`)** | `8` synthetic docs (`11` chunks), `10` evaluated queries: Precision@3 `37.5%`, Recall@3 `75%`, MRR `68.75%`, Zero-relevance true negative rate `100%` | Lexical BM25 retrieval benchmark only; known failure modes on medical abbreviations, synonyms, and negation |
 | **Assessment Quality Benchmark (`@medforge/assessment`)** | `36 / 36` synthetic cases passing | Schema, evidence verification, scoring, and answer-key isolation only |
 | **Adaptive Learning Benchmark (`@medforge/adaptive`)** | `33 / 33` synthetic cases passing | Deterministic Beta-Bernoulli mastery, DAG routing, SM-2, and replay only |
 | **Source Registry Structural Integrity (`@medforge/evaluation`)** | `12 / 12` candidate sources valid | Metadata & non-redistribution check only (`0` copyrighted textbooks) |

@@ -19,7 +19,7 @@ MedForge is architected as a **13-workspace TypeScript monorepo** with strict, t
 
 ## 3. Anthropic Adapter Implementation
 
-- **Package:** `packages/providers-server/src/anthropicProvider.ts` using the official `@anthropic-ai/sdk` (`v1.17.0`, Apache-2.0).
+- **Adapter Source Path:** `packages/providers-server/src/adapters/anthropic.ts` using the official `@anthropic-ai/sdk` (`v1.17.0`, Apache-2.0).
 - **Safety & Reliability Controls:**
   - Server-only runtime guard (`assertServerRuntime()`), Vite bundler guard (`forbidServerOnlyImports()`), AST workspace boundary tests, and CI bundle leak scans ensuring `@anthropic-ai/sdk` and `ANTHROPIC_API_KEY` never enter browser bundles.
   - Implicit SDK retries disabled (`maxRetries: 0`), orchestrated via `AIOrchestrator` with hard total execution deadlines, structured error normalization, and zero silent mock fallback on malformed live responses.
@@ -28,15 +28,15 @@ MedForge is architected as a **13-workspace TypeScript monorepo** with strict, t
 
 ## 4. Medical Education Workflows & Reproducible Evaluation Methodology
 
-- **Source Grounding:** Deterministic UTF-16 span verification, SHA-256 content identity hashing, page-range resolution, and BM25 lexical retrieval (`10`-query synthetic benchmark).
+- **Source Grounding:** Deterministic UTF-16 span verification, SHA-256 content identity hashing, page-range resolution, and lexical BM25 retrieval (`8` synthetic documents, `11` chunks, `10` evaluated queries: Precision@3 `37.5%`, Recall@3 `75%`, MRR `68.75%`, zero-relevance true negative rate `100%`, with documented lexical limitations on medical abbreviations, synonyms, and negation).
 - **Assessment & Adaptive Integrity:** Server-side answer-key isolation (`36/36` synthetic assessment benchmark cases), Beta-Bernoulli mastery with explicit uncertainty, DAG prerequisite routing, bounded SM-2 scheduling, and append-only replay (`33/33` synthetic adaptive benchmark cases).
 - **Reproducible Offline Evaluation (`@medforge/evaluation`):** 11-level validation taxonomy, 12 candidate reference sources (zero copyrighted redistribution), 64 provisional multi-specialty evaluation cases, 10-category adversarial hallucination/abstention fixtures, role-gated & comprehensive-fingerprint-bound human review workflow, and deterministic JSON/Markdown/CSV reports (`npm run evaluate`).
 
 ## 5. Genuine Current Project Status & Metrics
 
-- **Stage:** Early-stage open-source alpha release candidate (`v0.1.0-alpha.1`).
+- **Stage:** Initial open-source alpha pre-release (`v0.1.0-alpha.1`).
 - **Maintainer / Contributors:** 1 project maintainer (`@hermes-nietzesch`); zero fabricated external adoption, stars, forks, or download claims.
-- **Offline Developer Examples:** 45 runnable offline examples (`npm run examples`).
+- **Automated Verification:** `173` automated tests passing across `13` workspaces (`npm test`), `45` offline developer examples passing (`npm run examples`), `0` high/critical dependency vulnerabilities, and `0` leaked secrets (`gitleaks v8.30.1`).
 - **Human Medical Educator Reviews Completed:** `0 / 64` (all cases explicitly `provisional-unverified`, `medicallyReviewed: false`).
 - **Clinical Validation & Human Learning Efficacy:** `false` (explicitly out of scope for alpha prototype).
 

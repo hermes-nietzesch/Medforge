@@ -164,8 +164,8 @@ npm run evaluate
 
 | Evaluation Dimension | Current Verified Result (`v0.1.0-alpha.1`) |
 | --- | --- |
-| **Automated Test Suites** | All 13 workspaces passing (`npm test`) — see [docs/RELEASE_EVALUATION_REPORT.md](docs/RELEASE_EVALUATION_REPORT.md) |
-| **Synthetic Knowledge Retrieval Benchmark** | `10` queries across `8` synthetic docs passing (`@medforge/knowledge`) |
+| **Automated Test Suites** | `173` tests passing across all `13` workspaces (`npm test`) — see [docs/RELEASE_EVALUATION_REPORT.md](docs/RELEASE_EVALUATION_REPORT.md) |
+| **Synthetic Knowledge Retrieval Benchmark** | `8` synthetic docs (`11` chunks), `10` queries: Precision@3 `37.5%`, Recall@3 `75%`, MRR `68.75%`, Zero-relevance true negative rate `100%` (known lexical BM25 limitations on medical abbreviations, synonyms, and negation) |
 | **Synthetic Assessment Quality Benchmark** | `36/36` synthetic quality & isolation cases passing (`@medforge/assessment`) |
 | **Synthetic Adaptive Learning Benchmark** | `33/33` synthetic learner profiles & invariant cases passing (`@medforge/adaptive`) |
 | **Offline Adversarial Hallucination & Sequencing Checks** | `13/13` deterministic checks passing (`10` hallucination fixtures + `3` sequencing checks) |
