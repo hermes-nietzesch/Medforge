@@ -1887,6 +1887,198 @@ describe('@medforge/api integration tests', () => {
     expect(practice2.status).toBe(201);
   });
 
+  it('blocks cross-mode draft authorization bypass, preserves atomic consumption, and supports practice drafts + authorized re-issuance', async () => {
+    let clockMs = 1_765_003_000_000;
+    const authorToken = createEphemeralTestToken();
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ASSESSMENT_AUTHOR_TOKEN: authorToken,
+        ASSESSMENT_MAX_ACTIVE_ATTEMPTS: '1',
+        ASSESSMENT_ATTEMPT_TTL_MS: '10000',
+        ASSESSMENT_DRAFT_TTL_MS: '60000',
+      }),
+      {now: () => clockMs},
+    );
+
+    const protectedMcq = {
+      id: 'mcq-xmode-api-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Surgery',
+      topicId: 'biliary',
+      learningObjective: 'Identify Murphy sign.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which sign indicates focal RUQ tenderness?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+        {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+        {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+      ],
+      correctOptionId: 'opt-a',
+      correctExplanation: 'SECRET_CROSS_MODE_ANSWER_KEY_TEXT',
+      distractorExplanations: {},
+      evidenceReferences: [],
+    };
+
+    const adminDraftRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({
+        title: 'Protected Administered Exam',
+        items: [protectedMcq],
+        permittedWorkflow: 'administered',
+        policy: {
+          releaseCorrectnessOnSubmit: false,
+          releaseExplanationsOnSubmit: false,
+          releaseAggregateScoreWhenCorrectnessWithheld: false,
+          attemptReusePolicy: 'single-use',
+        },
+      }),
+    });
+    expect(adminDraftRes.status).toBe(201);
+    const adminDraft = (await adminDraftRes.json()) as {
+      draftId: string;
+      draftAccessToken: string;
+    };
+
+    // Regression 1 & 6: Administered draft token CANNOT create a practice attempt; zero answer keys leaked
+    const crossModeAttemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({
+        mode: 'practice',
+        draftId: adminDraft.draftId,
+        releaseCorrectnessOnSubmit: true,
+        releaseExplanationsOnSubmit: true,
+      }),
+    });
+    expect(crossModeAttemptRes.status).toBe(403);
+    const crossModeRaw = await crossModeAttemptRes.text();
+    expect(crossModeRaw).not.toContain('correctOptionId');
+    expect(crossModeRaw).not.toContain('SECRET_CROSS_MODE_ANSWER_KEY_TEXT');
+    expect((JSON.parse(crossModeRaw) as {error: {code: string}}).error.code).toBe(
+      'DRAFT_WORKFLOW_MISMATCH',
+    );
+
+    // Start the single permitted administered attempt (consumes adminDraft.draftAccessToken)
+    const adminAttemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(adminAttemptRes.status).toBe(201);
+
+    // Regression 2 & 6: Consumed administered token CANNOT be reused via practice OR administered workflows
+    const consumedCrossModeRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: adminDraft.draftId}),
+    });
+    expect(consumedCrossModeRes.status).toBe(403);
+    const consumedCrossRaw = await consumedCrossModeRes.text();
+    expect(consumedCrossRaw).not.toContain('SECRET_CROSS_MODE_ANSWER_KEY_TEXT');
+
+    const consumedAdminRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(consumedAdminRes.status).toBe(409);
+
+    // Regression 3 & 5: Authorized re-issuance works, and failed creation (429 capacity=1) does NOT consume the token
+    const reissuedRes = await app.request(
+      `/api/v1/assessment/drafts/${adminDraft.draftId}/authorizations`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+        body: JSON.stringify({}),
+      },
+    );
+    expect(reissuedRes.status).toBe(201);
+    const reissued = (await reissuedRes.json()) as {draftAccessToken: string};
+
+    const capacityBlockedRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': reissued.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(capacityBlockedRes.status).toBe(429);
+
+    // Advance clock past attempt TTL (10s) to free capacity; previously-failed token MUST still succeed
+    clockMs += 11_000;
+    const retriedAfterCapacityRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': reissued.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(retriedAfterCapacityRes.status).toBe(201);
+
+    // Regression 4: Practice-specific drafts and ordinary practice repetition remain functional
+    clockMs += 11_000;
+    const practiceDraftRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({
+        title: 'Practice-Specific Draft',
+        items: [protectedMcq],
+        permittedWorkflow: 'practice',
+      }),
+    });
+    expect(practiceDraftRes.status).toBe(201);
+    const practiceDraft = (await practiceDraftRes.json()) as {
+      draftId: string;
+      draftAccessToken: string;
+    };
+
+    const pAttempt1 = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': practiceDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: practiceDraft.draftId}),
+    });
+    expect(pAttempt1.status).toBe(201);
+
+    clockMs += 11_000;
+    const pAttempt2 = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': practiceDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: practiceDraft.draftId}),
+    });
+    expect(pAttempt2.status).toBe(201);
+  });
+
   it('fails closed on examiner endpoints when ASSESSMENT_EXAMINER_TOKEN is unconfigured', async () => {
     const app = createApp(loadServerConfig({NODE_ENV: 'test'}));
     const ingestRes = await app.request('/api/v1/knowledge/ingest', {

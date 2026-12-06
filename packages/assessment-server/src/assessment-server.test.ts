@@ -600,7 +600,7 @@ describe('@medforge/assessment-server', () => {
     // Wrong draft token fails closed
     expect(() =>
       draftStore.resolveDraftItems(draft.draftId, randomBytes(24).toString('hex')),
-    ).toThrow(/draft ownership token/i);
+    ).toThrow(/draft authorization token/i);
 
     // Mutation of returned draft items does not corrupt stored draft
     const fetchedDraft = draftStore.resolveDraftItems(draft.draftId, draft.draftAccessToken);
@@ -742,5 +742,110 @@ describe('@medforge/assessment-server', () => {
     expect(() =>
       unconfiguredDraftStore.issueAttemptAuthorization(d2.draftId, authorToken),
     ).toThrow(/not configured/i);
+  });
+
+  it('prevents cross-mode draft token reuse, blocks consumed token resolution, bounds per-draft authorizations, and prunes expired tokens', () => {
+    let clockMs = 1_765_002_000_000;
+    const authorToken = randomBytes(24).toString('hex');
+    const draftStore = new InMemoryAssessmentDraftStore({
+      maxDrafts: 5,
+      maxAuthorizationsPerDraft: 2,
+      ttlMs: 60_000,
+      authorAuthToken: authorToken,
+      now: () => clockMs,
+    });
+    const mcq = MCQItemSchema.parse({
+      id: 'mcq-xmode-1',
+      schemaVersion: ASSESSMENT_SCHEMA_VERSION,
+      itemType: 'mcq',
+      specialty: 'Cardiology',
+      topicId: 'heart-failure',
+      learningObjective: 'Identify loop diuretic.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which agent inhibits Na-K-2Cl cotransport?',
+      options: [
+        {id: 'opt-1', label: 'A', text: 'Furosemide'},
+        {id: 'opt-2', label: 'B', text: 'Metoprolol'},
+        {id: 'opt-3', label: 'C', text: 'Lisinopril'},
+      ],
+      correctOptionId: 'opt-1',
+      correctExplanation: 'CROSS_MODE_PROTECTED_EXPLANATION',
+      distractorExplanations: {},
+      evidenceReferences: [],
+      disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+    });
+
+    const adminDraft = draftStore.storeDraft({
+      title: 'Protected Administered Draft',
+      items: [mcq],
+      permittedWorkflow: 'administered',
+    });
+
+    // 1. Administered draft token CANNOT resolve items for practice workflow
+    expect(() =>
+      draftStore.resolveDraftItems(adminDraft.draftId, adminDraft.draftAccessToken, {
+        requiredWorkflow: 'practice',
+        allowAuthorToken: false,
+      }),
+    ).toThrow(/cannot be used for "practice" workflow/i);
+
+    // 2. Consumed administered draft token CANNOT retrieve protected items even via resolveDraftItems
+    draftStore.consumeAuthorizationForAttempt(
+      adminDraft.draftId,
+      adminDraft.draftAccessToken,
+      () => ({attemptId: 'att-consumed-1'}),
+      {requiredWorkflow: 'administered', allowAuthorToken: false},
+    );
+    expect(() =>
+      draftStore.resolveDraftItems(adminDraft.draftId, adminDraft.draftAccessToken, {
+        requiredWorkflow: 'administered',
+        allowAuthorToken: false,
+      }),
+    ).toThrow(/already been consumed/i);
+
+    // 3. Per-draft authorization cap (2) enforced; pruning expired authorizations frees capacity
+    const auth2 = draftStore.issueAttemptAuthorization(adminDraft.draftId, authorToken, {
+      ttlMs: 5_000,
+    });
+    expect(auth2.permittedWorkflow).toBe('administered');
+    expect(() => draftStore.issueAttemptAuthorization(adminDraft.draftId, authorToken)).toThrow(
+      /Maximum active authorizations per draft/i,
+    );
+
+    // Advance clock past auth2 TTL (5s) -> auth2 pruned -> issuing auth3 now succeeds
+    clockMs += 6_000;
+    const auth3 = draftStore.issueAttemptAuthorization(adminDraft.draftId, authorToken, {
+      ttlMs: 10_000,
+    });
+    expect(auth3.draftAccessToken).toBeTruthy();
+
+    // 4. Practice-specific draft works for practice resolution and cannot create administered attempts
+    const practiceDraft = draftStore.storeDraft({
+      title: 'Practice Draft',
+      items: [mcq],
+      permittedWorkflow: 'practice',
+    });
+    const resolvedPractice = draftStore.resolveDraftItems(
+      practiceDraft.draftId,
+      practiceDraft.draftAccessToken,
+      {requiredWorkflow: 'practice', allowAuthorToken: false},
+    );
+    expect(resolvedPractice.items).toHaveLength(1);
+    expect(() =>
+      draftStore.consumeAuthorizationForAttempt(
+        practiceDraft.draftId,
+        practiceDraft.draftAccessToken,
+        () => ({attemptId: 'never'}),
+        {requiredWorkflow: 'administered', allowAuthorToken: false},
+      ),
+    ).toThrow(/cannot create a "administered" attempt/i);
   });
 });

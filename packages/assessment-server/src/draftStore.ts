@@ -15,8 +15,11 @@ import {
 } from '@medforge/schemas';
 import {assertAssessmentServerRuntime} from './runtimeGuard.js';
 
+export type DraftPermittedWorkflow = 'administered' | 'practice';
+
 export interface AssessmentDraftStoreOptions {
   maxDrafts?: number;
+  maxAuthorizationsPerDraft?: number;
   ttlMs?: number;
   authorAuthToken?: string;
   now?: () => number;
@@ -25,6 +28,7 @@ export interface AssessmentDraftStoreOptions {
 export interface StoredDraftSummary {
   draftId: string;
   title: string;
+  permittedWorkflow: DraftPermittedWorkflow;
   itemCount: number;
   policy: AssessmentAdministrationPolicy;
   learnerPreviewItems: LearnerVisibleAssessmentItem[];
@@ -34,6 +38,7 @@ export interface StoredDraftSummary {
 
 export interface IssuedAttemptAuthorization {
   draftId: string;
+  permittedWorkflow: DraftPermittedWorkflow;
   draftAccessToken: string;
   attemptReusePolicy: AssessmentAdministrationPolicy['attemptReusePolicy'];
   expiresAt: string;
@@ -41,6 +46,7 @@ export interface IssuedAttemptAuthorization {
 
 interface LearnerDraftAuthorizationRecord {
   tokenHash: string;
+  permittedWorkflow: DraftPermittedWorkflow;
   issuedAtMs: number;
   expiresAtMs: number;
   consumedAtMs?: number;
@@ -50,6 +56,7 @@ interface LearnerDraftAuthorizationRecord {
 interface StoredDraftRecord {
   draftId: string;
   title: string;
+  permittedWorkflow: DraftPermittedWorkflow;
   items: AssessmentItem[];
   policy: AssessmentAdministrationPolicy;
   authorizations: LearnerDraftAuthorizationRecord[];
@@ -70,17 +77,22 @@ function constantTimeMatch(candidate: string | undefined, expectedHash: string |
 }
 
 /**
- * Bounded, TTL-expiring server-side store holding immutable complete AssessmentItems
- * AND authoritative server-controlled AssessmentAdministrationPolicy snapshots.
+ * Bounded, TTL-expiring server-side store holding immutable complete AssessmentItems,
+ * authoritative server-controlled AssessmentAdministrationPolicy snapshots, and
+ * workflow-bound (`administered` vs `practice`) learner authorizations.
  *
- * Enforces single-use learner draft authorizations by default (atomic consumption on
- * successful attempt creation, never consuming on failed creation), supports separately
- * authorized issuance of additional attempts via `issueAttemptAuthorization`, and never
- * transmits answer keys, rationales, rubrics, or OSCE checklists to browser clients.
+ * Enforces:
+ * - Strict workflow binding: administered draft tokens CANNOT create practice attempts
+ *   or retrieve protected items through non-administered workflows.
+ * - Single-use learner authorizations by default (atomic consumption on successful
+ *   attempt creation, never consuming on failed creation, never reusable once consumed).
+ * - Bounded per-draft authorization counts with automatic pruning of expired tokens.
+ * - Separate administrative `authorAuthToken` for issuing additional attempt authorizations.
  */
 export class InMemoryAssessmentDraftStore {
   private readonly drafts = new Map<string, StoredDraftRecord>();
   private readonly maxDrafts: number;
+  private readonly maxAuthorizationsPerDraft: number;
   private readonly ttlMs: number;
   private readonly authorTokenHash?: string;
   private readonly now: () => number;
@@ -88,6 +100,7 @@ export class InMemoryAssessmentDraftStore {
   constructor(options: AssessmentDraftStoreOptions = {}) {
     assertAssessmentServerRuntime('InMemoryAssessmentDraftStore');
     this.maxDrafts = Math.max(1, options.maxDrafts ?? 100);
+    this.maxAuthorizationsPerDraft = Math.max(1, options.maxAuthorizationsPerDraft ?? 25);
     this.ttlMs = Math.max(1_000, options.ttlMs ?? 30 * 60 * 1000);
     this.authorTokenHash = options.authorAuthToken
       ? hashSecret(options.authorAuthToken)
@@ -102,6 +115,14 @@ export class InMemoryAssessmentDraftStore {
 
   get authorConfigured(): boolean {
     return this.authorTokenHash !== undefined;
+  }
+
+  private pruneRecordAuthorizations(record: StoredDraftRecord, nowMs: number): number {
+    const before = record.authorizations.length;
+    // Retain unexpired authorizations (including consumed single-use records until expiry
+    // so replayed tokens receive explicit DRAFT_AUTHORIZATION_ALREADY_USED instead of generic 401)
+    record.authorizations = record.authorizations.filter((auth) => auth.expiresAtMs > nowMs);
+    return before - record.authorizations.length;
   }
 
   pruneExpired(): number {
@@ -120,6 +141,7 @@ export class InMemoryAssessmentDraftStore {
     title?: string;
     items: readonly AssessmentItem[];
     policy?: Partial<AssessmentAdministrationPolicy>;
+    permittedWorkflow?: DraftPermittedWorkflow;
   }): StoredDraftSummary {
     assertAssessmentServerRuntime('storeDraft');
     this.pruneExpired();
@@ -143,6 +165,7 @@ export class InMemoryAssessmentDraftStore {
       });
     }
 
+    const permittedWorkflow: DraftPermittedWorkflow = input.permittedWorkflow ?? 'administered';
     const validatedPolicy = structuredClone(
       AssessmentAdministrationPolicySchema.parse(input.policy ?? {}),
     );
@@ -171,11 +194,13 @@ export class InMemoryAssessmentDraftStore {
     this.drafts.set(draftId, {
       draftId,
       title,
+      permittedWorkflow,
       items: validatedItems,
       policy: validatedPolicy,
       authorizations: [
         {
           tokenHash: hashSecret(draftAccessToken),
+          permittedWorkflow,
           issuedAtMs: createdAtMs,
           expiresAtMs,
         },
@@ -187,10 +212,11 @@ export class InMemoryAssessmentDraftStore {
     return {
       draftId,
       title,
+      permittedWorkflow,
       itemCount: validatedItems.length,
       policy: structuredClone(validatedPolicy),
       learnerPreviewItems: validatedItems.map((item) =>
-        toLearnerVisibleItem(item, {mode: 'administered'}),
+        toLearnerVisibleItem(item, {mode: permittedWorkflow}),
       ),
       draftAccessToken,
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -198,8 +224,9 @@ export class InMemoryAssessmentDraftStore {
   }
 
   /**
-   * Issues an additional learner attempt authorization for an existing server-held draft.
-   * Strictly requires server-configured `authorAuthToken`; fails closed when unset.
+   * Issues an additional workflow-bound learner attempt authorization for an existing
+   * server-held draft. Strictly requires server-configured `authorAuthToken`; fails closed
+   * when unset, prunes expired authorizations, and bounds total active authorizations per draft.
    */
   issueAttemptAuthorization(
     draftId: string,
@@ -238,18 +265,31 @@ export class InMemoryAssessmentDraftStore {
     }
 
     const nowMs = this.now();
+    this.pruneRecordAuthorizations(record, nowMs);
+    if (record.authorizations.length >= this.maxAuthorizationsPerDraft) {
+      throw new ProviderError({
+        code: 'DRAFT_AUTHORIZATION_LIMIT_EXCEEDED',
+        message: `Maximum active authorizations per draft (${this.maxAuthorizationsPerDraft}) reached.`,
+        category: 'rate_limit',
+        retryable: true,
+        details: {maxAuthorizationsPerDraft: this.maxAuthorizationsPerDraft},
+      });
+    }
+
     const requestedExpiry = nowMs + Math.max(1_000, options?.ttlMs ?? this.ttlMs);
     const expiresAtMs = Math.min(record.expiresAtMs, requestedExpiry);
     const draftAccessToken = randomBytes(24).toString('hex');
 
     record.authorizations.push({
       tokenHash: hashSecret(draftAccessToken),
+      permittedWorkflow: record.permittedWorkflow,
       issuedAtMs: nowMs,
       expiresAtMs,
     });
 
     return {
       draftId,
+      permittedWorkflow: record.permittedWorkflow,
       draftAccessToken,
       attemptReusePolicy: record.policy.attemptReusePolicy,
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -258,12 +298,24 @@ export class InMemoryAssessmentDraftStore {
 
   /**
    * Resolves immutable deep-cloned AssessmentItems and policy snapshot strictly server-side
-   * after verifying learner authorization or configured `authorAuthToken` (non-consuming).
+   * after enforcing workflow binding, expiration, and single-use consumption state.
+   *
+   * Learner-held `administered` tokens CANNOT resolve items for `practice` workflows and
+   * CANNOT resolve items once their single-use authorization has been consumed.
    */
   resolveDraftItems(
     draftId: string,
     token: string | undefined,
-  ): {title: string; items: AssessmentItem[]; policy: AssessmentAdministrationPolicy} {
+    options?: {
+      requiredWorkflow?: DraftPermittedWorkflow;
+      allowAuthorToken?: boolean;
+    },
+  ): {
+    title: string;
+    permittedWorkflow: DraftPermittedWorkflow;
+    items: AssessmentItem[];
+    policy: AssessmentAdministrationPolicy;
+  } {
     this.pruneExpired();
     const record = this.drafts.get(draftId);
     if (!record) {
@@ -279,6 +331,7 @@ export class InMemoryAssessmentDraftStore {
     const matchingAuth = record.authorizations.find((a) => constantTimeMatch(token, a.tokenHash));
     if (matchingAuth) {
       if (matchingAuth.expiresAtMs <= nowMs) {
+        this.pruneRecordAuthorizations(record, nowMs);
         throw new ProviderError({
           code: 'DRAFT_AUTHORIZATION_EXPIRED',
           message: 'Assessment draft authorization token has expired.',
@@ -286,16 +339,52 @@ export class InMemoryAssessmentDraftStore {
           retryable: false,
         });
       }
+      if (
+        options?.requiredWorkflow &&
+        (record.permittedWorkflow !== options.requiredWorkflow ||
+          matchingAuth.permittedWorkflow !== options.requiredWorkflow)
+      ) {
+        throw new ProviderError({
+          code: 'DRAFT_WORKFLOW_MISMATCH',
+          message: `Draft authorization bound to "${matchingAuth.permittedWorkflow}" workflow cannot be used for "${options.requiredWorkflow}" workflow.`,
+          category: 'authentication',
+          retryable: false,
+        });
+      }
+      if (
+        matchingAuth.permittedWorkflow === 'administered' &&
+        record.policy.attemptReusePolicy === 'single-use' &&
+        matchingAuth.consumedAtMs !== undefined
+      ) {
+        throw new ProviderError({
+          code: 'DRAFT_AUTHORIZATION_ALREADY_USED',
+          message:
+            'This single-use administered assessment authorization has already been consumed and cannot retrieve protected items.',
+          category: 'validation',
+          retryable: false,
+        });
+      }
+
       return {
         title: record.title,
+        permittedWorkflow: record.permittedWorkflow,
         items: record.items.map((item) => structuredClone(item)),
         policy: structuredClone(record.policy),
       };
     }
 
-    if (constantTimeMatch(token, this.authorTokenHash)) {
+    if (options?.allowAuthorToken !== false && constantTimeMatch(token, this.authorTokenHash)) {
+      if (options?.requiredWorkflow && record.permittedWorkflow !== options.requiredWorkflow) {
+        throw new ProviderError({
+          code: 'DRAFT_WORKFLOW_MISMATCH',
+          message: `Draft "${draftId}" is bound to "${record.permittedWorkflow}" workflow and cannot be resolved for "${options.requiredWorkflow}" workflow.`,
+          category: 'authentication',
+          retryable: false,
+        });
+      }
       return {
         title: record.title,
+        permittedWorkflow: record.permittedWorkflow,
         items: record.items.map((item) => structuredClone(item)),
         policy: structuredClone(record.policy),
       };
@@ -304,25 +393,31 @@ export class InMemoryAssessmentDraftStore {
     throw new ProviderError({
       code: 'DRAFT_UNAUTHORIZED',
       message:
-        'Valid draft ownership token or author authorization is required to access this assessment draft.',
+        'Valid workflow-matching draft authorization token is required to access this assessment draft.',
       category: 'authentication',
       retryable: false,
     });
   }
 
   /**
-   * Atomically validates authorization, runs `createAttemptFn` with immutable deep-cloned
-   * items and server-controlled policy, and marks a `single-use` learner authorization as
-   * consumed ONLY if `createAttemptFn` succeeds (failed creation never consumes the token).
+   * Atomically validates workflow binding and authorization, runs `createAttemptFn` with
+   * immutable deep-cloned items and server-controlled policy, and marks a `single-use`
+   * learner authorization as consumed ONLY if `createAttemptFn` succeeds (failed creation
+   * never consumes the token).
    */
   consumeAuthorizationForAttempt<T extends {attemptId: string}>(
     draftId: string,
     token: string | undefined,
     createAttemptFn: (resolved: {
       title: string;
+      permittedWorkflow: DraftPermittedWorkflow;
       items: AssessmentItem[];
       policy: AssessmentAdministrationPolicy;
     }) => T,
+    options?: {
+      requiredWorkflow?: DraftPermittedWorkflow;
+      allowAuthorToken?: boolean;
+    },
   ): T {
     this.pruneExpired();
     const record = this.drafts.get(draftId);
@@ -335,13 +430,26 @@ export class InMemoryAssessmentDraftStore {
       });
     }
 
+    const requiredWorkflow = options?.requiredWorkflow ?? 'administered';
     const nowMs = this.now();
     const matchingAuth = record.authorizations.find((a) => constantTimeMatch(token, a.tokenHash));
     if (matchingAuth) {
       if (matchingAuth.expiresAtMs <= nowMs) {
+        this.pruneRecordAuthorizations(record, nowMs);
         throw new ProviderError({
           code: 'DRAFT_AUTHORIZATION_EXPIRED',
           message: 'Assessment draft authorization token has expired.',
+          category: 'authentication',
+          retryable: false,
+        });
+      }
+      if (
+        record.permittedWorkflow !== requiredWorkflow ||
+        matchingAuth.permittedWorkflow !== requiredWorkflow
+      ) {
+        throw new ProviderError({
+          code: 'DRAFT_WORKFLOW_MISMATCH',
+          message: `Draft authorization bound to "${matchingAuth.permittedWorkflow}" workflow cannot create a "${requiredWorkflow}" attempt.`,
           category: 'authentication',
           retryable: false,
         });
@@ -362,6 +470,7 @@ export class InMemoryAssessmentDraftStore {
       // Run attempt creation synchronously; if it throws, matchingAuth remains unconsumed.
       const created = createAttemptFn({
         title: record.title,
+        permittedWorkflow: record.permittedWorkflow,
         items: record.items.map((item) => structuredClone(item)),
         policy: structuredClone(record.policy),
       });
@@ -373,9 +482,18 @@ export class InMemoryAssessmentDraftStore {
       return created;
     }
 
-    if (constantTimeMatch(token, this.authorTokenHash)) {
+    if (options?.allowAuthorToken === true && constantTimeMatch(token, this.authorTokenHash)) {
+      if (record.permittedWorkflow !== requiredWorkflow) {
+        throw new ProviderError({
+          code: 'DRAFT_WORKFLOW_MISMATCH',
+          message: `Draft "${draftId}" is bound to "${record.permittedWorkflow}" workflow and cannot create a "${requiredWorkflow}" attempt.`,
+          category: 'authentication',
+          retryable: false,
+        });
+      }
       return createAttemptFn({
         title: record.title,
+        permittedWorkflow: record.permittedWorkflow,
         items: record.items.map((item) => structuredClone(item)),
         policy: structuredClone(record.policy),
       });
@@ -384,7 +502,7 @@ export class InMemoryAssessmentDraftStore {
     throw new ProviderError({
       code: 'DRAFT_UNAUTHORIZED',
       message:
-        'Valid draft ownership token or author authorization is required to start an administered attempt.',
+        'Valid workflow-matching learner draft authorization token is required to start an administered attempt.',
       category: 'authentication',
       retryable: false,
     });

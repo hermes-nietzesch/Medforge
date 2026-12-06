@@ -146,6 +146,7 @@ const AssessmentDraftCreateBodySchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   items: z.array(AssessmentItemSchema).min(1).max(200),
   policy: AssessmentAdministrationPolicySchema.optional(),
+  permittedWorkflow: z.enum(['administered', 'practice']).default('administered'),
 });
 
 const AssessmentDraftAuthorizationBodySchema = z.object({
@@ -235,7 +236,8 @@ function mapProviderErrorStatus(
     error.structured.code === 'EXAMINER_AUTHORIZATION_REQUIRED' ||
     error.structured.code === 'EXAMINER_AUTHORIZATION_NOT_CONFIGURED' ||
     error.structured.code === 'AUTHOR_AUTHORIZATION_REQUIRED' ||
-    error.structured.code === 'AUTHOR_AUTHORIZATION_NOT_CONFIGURED'
+    error.structured.code === 'AUTHOR_AUTHORIZATION_NOT_CONFIGURED' ||
+    error.structured.code === 'DRAFT_WORKFLOW_MISMATCH'
   ) {
     return 403;
   }
@@ -1550,6 +1552,7 @@ export function createApp(
         title: parsedBody.data.title,
         items: parsedBody.data.items,
         policy: parsedBody.data.policy,
+        permittedWorkflow: parsedBody.data.permittedWorkflow,
       });
       return c.json(stored, 201);
     } catch (err) {
@@ -1648,14 +1651,12 @@ export function createApp(
       let created;
 
       if (data.mode === 'administered') {
-        const draftToken =
-          c.req.header('x-draft-token') ??
-          c.req.header('x-author-token') ??
-          extractCanonicalBearerToken(c.req.header('authorization')) ??
-          undefined;
+        // Learner attempt creation strictly uses learner-held X-Draft-Token (not X-Author-Token),
+        // keeping administrative operations explicitly distinguished from learner operations.
+        const draftToken = c.req.header('x-draft-token') ?? undefined;
 
-        // Atomically validate single-use/multi-use authorization and create attempt using
-        // immutable server-held draft policies. Failed creation never consumes the token.
+        // Atomically validate workflow binding + single-use/multi-use authorization and create
+        // attempt using immutable server-held draft policies. Failed creation never consumes token.
         created = draftStore.consumeAuthorizationForAttempt(
           data.draftId!,
           draftToken,
@@ -1680,18 +1681,19 @@ export function createApp(
               allowOsceGlobalRatingOverride: resolved.policy.allowOsceGlobalRatingOverride,
             });
           },
+          {requiredWorkflow: 'administered', allowAuthorToken: false},
         );
       } else {
-        // Explicit practice mode: unrestricted repetition and configurable policies.
+        // Explicit practice mode: unrestricted repetition using separate practice items OR
+        // practice-specific drafts. Administered draft tokens are strictly rejected server-side.
         let practiceItems;
         let practiceTitle = data.title;
         if (data.draftId) {
-          const draftToken =
-            c.req.header('x-draft-token') ??
-            c.req.header('x-author-token') ??
-            extractCanonicalBearerToken(c.req.header('authorization')) ??
-            undefined;
-          const resolved = draftStore.resolveDraftItems(data.draftId, draftToken);
+          const draftToken = c.req.header('x-draft-token') ?? undefined;
+          const resolved = draftStore.resolveDraftItems(data.draftId, draftToken, {
+            requiredWorkflow: 'practice',
+            allowAuthorToken: false,
+          });
           practiceItems = resolved.items;
           practiceTitle = data.title ?? resolved.title;
         } else {
