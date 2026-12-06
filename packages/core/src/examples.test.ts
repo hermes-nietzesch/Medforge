@@ -254,4 +254,56 @@ describe('Executable developer examples', () => {
     expect(benchOut.failedCases).toBe(0);
     expect(benchOut.humanLearningEfficacyProven).toBe(false);
   }, 45000);
+
+  it('runs all ten Sprint 5 offline medical & educational evaluation examples', () => {
+    const dsOut = runExample('examples/eval-load-validate-dataset.ts');
+    expect(dsOut.example).toBe('eval-load-validate-dataset');
+    expect(dsOut.valid).toBe(true);
+    expect(dsOut.caseCount).toBe(64);
+    expect(dsOut.medicallyReviewed).toBe(false);
+
+    const regOut = runExample('examples/eval-source-registry-integrity.ts');
+    expect(regOut.example).toBe('eval-source-registry-integrity');
+    expect(regOut.valid).toBe(true);
+    expect(regOut.sourceCount).toBe(12);
+
+    const evOut = runExample('examples/eval-reject-fabricated-evidence.ts');
+    expect(evOut.example).toBe('eval-reject-fabricated-evidence');
+    expect(evOut.grounded).toMatchObject({validSourceId: true, exactExcerptMatched: true});
+    expect(evOut.fabricated).toMatchObject({validSourceId: false, fabricatedCitationRejected: true});
+
+    const asOut = runExample('examples/eval-assessment-structure.ts');
+    expect(asOut.example).toBe('eval-assessment-structure');
+    expect(asOut.structuralValid).toBe(true);
+    expect(asOut.establishesClinicalCompetency).toBe(false);
+
+    const seqOut = runExample('examples/eval-educational-sequencing.ts');
+    expect(seqOut.example).toBe('eval-educational-sequencing');
+    expect(seqOut.beginnerStartsAtFoundation).toBe(true);
+    expect(seqOut.provesLearningEfficacy).toBe(false);
+
+    const halOut = runExample('examples/eval-hallucination-fixtures.ts');
+    expect(halOut.example).toBe('eval-hallucination-fixtures');
+    expect(halOut.totalCases).toBe(10);
+    expect(halOut.passedCases).toBe(10);
+
+    const provOut = runExample('examples/eval-mock-provider-comparison.ts');
+    expect(provOut.example).toBe('eval-mock-provider-comparison');
+    expect(provOut.liveBillableRequestsMade).toBe(0);
+
+    const repOut = runExample('examples/eval-generate-report.ts');
+    expect(repOut.example).toBe('eval-generate-report');
+    expect(repOut.failedCount).toBe(0);
+    expect(repOut.medicallyReviewed).toBe(false);
+    expect(repOut.humanLearningEfficacyProven).toBe(false);
+
+    const pendOut = runExample('examples/eval-pending-human-review.ts');
+    expect(pendOut.example).toBe('eval-pending-human-review');
+    expect(pendOut.grantsMedicalReviewStatus).toBe(false);
+
+    const invOut = runExample('examples/eval-invalidate-review-on-change.ts');
+    expect(invOut.example).toBe('eval-invalidate-review-on-change');
+    expect(invOut.stillValidAfterEdit).toBe(false);
+    expect(invOut.updatedState).toBe('superseded');
+  }, 45000);
 });

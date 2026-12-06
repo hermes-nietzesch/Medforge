@@ -4,9 +4,9 @@
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `0.6.0-dev` (Sprint 4) | Active development (`feat/adaptive-learning-engine`) | Explainable adaptive learning engine, learner token isolation & server-resolved evidence |
-| `0.5.0-dev` (`main`) | Merged Sprint 3 baseline (`ee26c59`) | Source-grounded assessment engine, answer-key isolation & examiner role controls |
-| `< 0.5.0` | Unsupported | Earlier prototype milestones |
+| `0.7.0-dev` (Sprint 5) | Active development (`feat/medical-educational-validation`) | Reproducible offline evaluation engine, role-gated human review & non-fabrication invariants |
+| `0.6.0-dev` (`main`) | Merged Sprint 4 baseline (`c7c986a`) | Explainable adaptive learning engine, learner token isolation & server-resolved evidence |
+| `< 0.6.0` | Unsupported | Earlier prototype milestones |
 
 ## Reporting a Vulnerability
 

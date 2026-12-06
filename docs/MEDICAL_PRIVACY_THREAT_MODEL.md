@@ -1,4 +1,4 @@
-# Medical Privacy Threat Model (Sprint 4)
+# Medical Privacy Threat Model (Sprint 5)
 
 ## 1. System Scope & Disclaimer
 
@@ -27,5 +27,5 @@ MedForge AI is an **educational software prototype** (`educationalUseOnly: true`
 
 ## 4. Source Licensing & Attribution Requirements
 
-- Fixtures, synthetic PDFs, and sample notes in this repository are authored under `Apache-2.0` for educational software testing only and contain zero real patient records.
-- External adopters ingesting third-party medical textbooks or guidelines must retain accurate `DocumentMetadata.license` and `DocumentMetadata.attribution` fields and verify copyright permissions prior to ingestion or distribution.
+- Fixtures, synthetic PDFs, the 64-case reference evaluation dataset (`@medforge/evaluation`), and sample notes in this repository are authored under `Apache-2.0` for educational software testing only, screened with `detectPotentialPatientIdentifiers`, and contain zero real patient records.
+- External adopters ingesting third-party medical textbooks or guidelines must retain accurate `DocumentMetadata.license` and `DocumentMetadata.attribution` fields and verify copyright permissions prior to ingestion or distribution. See [Medical Source Policy](./MEDICAL_SOURCE_POLICY.md) and [Pilot Testing Protocol](./PILOT_TESTING_PROTOCOL.md).

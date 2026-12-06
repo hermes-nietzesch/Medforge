@@ -5,7 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 4: Adaptive Learning & Learner Intelligence Engine (`feat/adaptive-learning-engine`)
+## [Unreleased] — Sprint 5: Medical Accuracy, Educational Quality & Reproducible Evaluation (`feat/medical-educational-validation`)
+
+### Added
+
+- `@medforge/evaluation`: Pure offline, deterministic medical and educational evaluation workspace implementing:
+  - 12-source candidate medical reference registry (`sourceRegistry.ts`, license/reuse policy, zero copyrighted redistribution).
+  - 64-case multi-specialty reference evaluation dataset (`dataset.ts`, 6 specialties, 5 contamination-controlled splits, 8 task types, fictional vignettes only, `provisional-unverified`, duplicate/source/PHI/capacity validation).
+  - Automated medical claim screening (`claimEvaluation.ts` — exact NFC match, negation polarity, case-sensitive medical units, numeric mismatch, missing-unit ambiguity; always `automatedVerdictOnly: true`, `requiresHumanExpertReview: true`) and evidence attribution evaluation (`evidenceEvaluation.ts`).
+  - MCQ/SEQ/OSCE structural & rubric quality evaluation (`assessmentEvaluation.ts`, always `establishesSingleMedicallyCorrectAnswer: false`, `establishesClinicalCompetency: false`).
+  - Role-gated, content-version-bound human medical-review workflow (`reviewWorkflow.ts` — blocks learners, maintainers, and synthetic fixtures from granting medical review status; auto-supersedes reviews when content fingerprints change).
+  - Educational sequencing & Heart Failure pathway gap audit (`educationalEvaluation.ts`).
+  - 10-category offline adversarial hallucination & abstention suite (`hallucinationEvaluation.ts`).
+  - Offline provider comparison runner (`providerEvaluation.ts` — runs `MockAIProvider` offline with zero billable calls, marks `anthropic`/`openai`/`gemini` explicitly `not-run` or `dry-run` with `null` latency/token/cost metrics, enforces `maxRequestsBudget`).
+  - Transparent numerator/denominator metrics (`metrics.ts`, `rate: null` when `denominator === 0`) and reproducible JSON/Markdown/CSV reporting (`reporting.ts`).
+- Extended `@medforge/schemas` (`packages/schemas/src/evaluation.ts`, `EVALUATION_SCHEMA_VERSION = '1.0.0'`) with the explicit 11-level `ValidationCategorySchema` and all Sprint 5 evaluation contracts.
+- Ten offline Sprint 5 developer examples (`examples/eval-*.ts`) verified across all 45 examples in `npm run examples`, `examples.test.ts`, `npm run evaluate`, and GitHub Actions CI.
+- Twelve Sprint 5 evaluation, governance, walkthrough, and limitation documents (`docs/EVALUATION_FRAMEWORK.md`, `docs/MEDICAL_SOURCE_POLICY.md`, `docs/MEDICAL_EVALUATION_DATASET.md`, `docs/MEDICAL_REVIEW_GUIDELINES.md`, `docs/ASSESSMENT_QUALITY_EVALUATION.md`, `docs/HALLUCINATION_AND_ABSTENTION_EVALUATION.md`, `docs/PROVIDER_EVALUATION.md`, `docs/EDUCATIONAL_PATHWAY_EVALUATION.md`, `docs/USABILITY_EVALUATION.md`, `docs/PILOT_TESTING_PROTOCOL.md`, `docs/VALIDATION_LIMITATIONS.md`, `docs/decisions/0006-reproducible-medical-educational-evaluation.md`).
+
+### Changed
+
+- Merged Sprint 4 (`feat/adaptive-learning-engine`, `ed42801`) into `main` (`c7c986a`).
+- Extended workspace boundary enforcement (`packages/core/src/boundaries.test.ts` for all 13 workspaces + 45 examples), CI (`npm run evaluate`), and root scripts (`0.7.0-dev`).
+
+## [0.6.0-dev] — Sprint 4: Adaptive Learning & Learner Intelligence Engine (Merged to `main` at `c7c986a`)
 
 ### Added
 

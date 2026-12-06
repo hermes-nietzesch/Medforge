@@ -16,7 +16,7 @@ npm ci
 npm run build:packages
 ```
 
-> **Note:** On `feat/adaptive-learning-engine`, all 12 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`, `@medforge/providers`, `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/adaptive-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
+> **Note:** On `feat/medical-educational-validation`, all 13 workspaces (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`, `@medforge/providers`, `@medforge/evaluation`, `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/adaptive-server`, `@medforge/api`, `@medforge/web`) build and test cleanly offline with zero credentials.
 
 ## 2. Run the API & Frontend Prototype (Offline Mock & Deterministic Defaults)
 
@@ -53,4 +53,5 @@ npm run typecheck
 npm test
 npm run build
 npm run examples
+npm run evaluate
 ```
