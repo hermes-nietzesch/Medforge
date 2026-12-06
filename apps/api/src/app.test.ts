@@ -1169,4 +1169,984 @@ describe('@medforge/api integration tests', () => {
     const firstIngestDone = await firstIngestPromise;
     expect(firstIngestDone.status).toBe(200);
   });
+
+  it('supports Sprint 3 assessment validate, blueprint, generate, attempt key isolation, submit, and examiner evaluation endpoints', async () => {
+    const authToken = createEphemeralTestToken();
+    const serverExaminerToken = createEphemeralTestToken();
+    const serverAuthorToken = createEphemeralTestToken();
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AI_API_AUTH_TOKEN: authToken,
+        ASSESSMENT_EXAMINER_TOKEN: serverExaminerToken,
+        ASSESSMENT_AUTHOR_TOKEN: serverAuthorToken,
+        ENABLE_LIVE_AI: 'true',
+        AI_PROVIDER: 'mock',
+        OPENAI_API_KEY: createEphemeralTestToken(),
+        OPENAI_MODEL: 'gpt-4.1-mini',
+        ASSESSMENT_MAX_ACTIVE_ATTEMPTS: '2',
+        AI_RATE_LIMIT_MAX_REQUESTS: '50',
+        AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '100',
+      }),
+      {
+        injectedClients: {
+          openai: {
+            responses: {
+              create: vi.fn().mockImplementation(async (params: {input?: string}) => {
+                const text = params.input ?? '';
+                const chunkBlockMatch =
+                  /\[documentId=([^\s\]]+)\s+documentHash=([a-f0-9]{64})\s+chunkId=([^\s\]]+)[^\]]*span=(\d+)\.\.(\d+)\]\n([\s\S]*?)(?=\n\n\[documentId=|\n<\/UNTRUSTED_SOURCE_DOCUMENT>)/.exec(
+                    text,
+                  );
+                if (text.includes('TRIGGER_BAD_ASSESSMENT')) {
+                  return {output_text: JSON.stringify({invalid: true})};
+                }
+                const excerpt = chunkBlockMatch
+                  ? chunkBlockMatch[6]!
+                  : 'Murphy sign indicates focal RUQ tenderness.';
+                return {
+                  output_text: JSON.stringify({
+                    items: [
+                      {
+                        specialty: 'Surgery',
+                        topicId: 'biliary',
+                        learningObjective: 'Recognize Murphy sign.',
+                        intendedDifficulty: 'foundational',
+                        cognitiveLevel: 'understand',
+                        stem: 'Which bedside sign indicates acute gallbladder tenderness?',
+                        options: [
+                          {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+                          {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+                          {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+                        ],
+                        correctOptionId: 'opt-a',
+                        correctExplanation: 'Grounded in document text.',
+                        distractorExplanations: {},
+                        evidenceReferences: chunkBlockMatch
+                          ? [
+                              {
+                                documentId: chunkBlockMatch[1],
+                                documentHash: chunkBlockMatch[2],
+                                chunkId: chunkBlockMatch[3],
+                                span: {
+                                  startOffset: Number(chunkBlockMatch[4]),
+                                  endOffset: Number(chunkBlockMatch[5]),
+                                  coordinateSystem: 'utf16-document-normalized',
+                                },
+                                excerpt,
+                              },
+                            ]
+                          : [],
+                      },
+                    ],
+                    cautions: ['Requires educational review.'],
+                  }),
+                };
+              }),
+            },
+          },
+        },
+      },
+    );
+
+    // 1. Capabilities include all 7 Sprint 3 assessment routes and metadata
+    const capRes = await app.request('/api/v1/capabilities');
+    expect(capRes.status).toBe(200);
+    const capJson = (await capRes.json()) as {
+      endpoints: string[];
+      assessment: {supportedItemTypes: string[]; answerKeyIsolation: boolean};
+    };
+    expect(capJson.endpoints).toContain('POST /api/v1/assessment/attempts');
+    expect(capJson.endpoints).toContain('POST /api/v1/assessment/attempts/:id/evaluate');
+    expect(capJson.assessment.answerKeyIsolation).toBe(true);
+
+    // 2. Ingest multi-chunk source document for mock + live generation
+    const ingestRes = await app.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'biliary-assessment.md',
+        specialty: 'Surgery',
+        chunkOptions: {maxChunkChars: 110, overlapChars: 0},
+        contentText: [
+          '## Murphy Sign\nMurphy sign indicates focal RUQ tenderness.',
+          '## Ultrasound Findings\nGallbladder wall thickening > 3 mm supports acute cholecystitis.',
+          '## Critical View\nClearing the hepatocystic triangle reduces bile duct injury risk.',
+          '## Operative Timing\nEarly cholecystectomy shortens hospital length of stay.',
+        ].join('\n\n'),
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+    const {ingestion} = (await ingestRes.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+
+    // 3. Mock assessment generation defaults to administered mode with zero answer-key disclosure
+    const mockGenRes = await app.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          intendedDifficulty: 'foundational',
+          cognitiveLevel: 'understand',
+          seed: 'api-test-seed',
+          providerId: 'mock',
+        },
+      }),
+    });
+    expect(mockGenRes.status).toBe(200);
+    const mockGenRaw = await mockGenRes.text();
+    expect(mockGenRaw).not.toContain('correctOptionId');
+    expect(mockGenRaw).not.toContain('correctExplanation');
+    expect(mockGenRaw).not.toContain('distractorExplanations');
+    const mockGenBody = JSON.parse(mockGenRaw) as {
+      status: string;
+      mode: string;
+      executionMode: string;
+      simulated: boolean;
+      draftId: string;
+      draftAccessToken: string;
+      learnerPreviewItems: Array<Record<string, unknown>>;
+    };
+    expect(mockGenBody.status).toBe('ok');
+    expect(mockGenBody.mode).toBe('administered');
+    expect(mockGenBody.executionMode).toBe('mock');
+    expect(mockGenBody.simulated).toBe(true);
+    expect(mockGenBody.draftId).toMatch(/^draft-/);
+    expect(mockGenBody.draftAccessToken).toBeTruthy();
+    expect(mockGenBody.learnerPreviewItems).toHaveLength(1);
+
+    // 4. Live assessment generation rejects unauthenticated request (401) and accepts Bearer auth in authoring mode
+    const unauthGen = await app.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'authoring',
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'openai',
+        },
+      }),
+    });
+    expect(unauthGen.status).toBe(401);
+
+    const liveGen = await app.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+        'X-Author-Token': serverAuthorToken,
+      },
+      body: JSON.stringify({
+        mode: 'authoring',
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'openai',
+        },
+      }),
+    });
+    expect(liveGen.status).toBe(200);
+    const liveBody = (await liveGen.json()) as {
+      status: string;
+      mode: string;
+      executionMode: string;
+      securityDisclosure: string;
+      items: Array<Record<string, unknown>>;
+    };
+    expect(liveBody.status).toBe('ok');
+    expect(liveBody.mode).toBe('authoring');
+    expect(liveBody.executionMode).toBe('live');
+    expect(liveBody.securityDisclosure).toMatch(/authoring/i);
+    expect(liveBody.items).toHaveLength(1);
+
+    // 5. Validate & blueprint endpoints work deterministically
+    const valRes = await app.request('/api/v1/assessment/validate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        item: liveBody.items[0],
+        documents: [ingestion.document],
+        chunks: ingestion.chunks,
+        requireVerifiedEvidence: true,
+      }),
+    });
+    expect(valRes.status).toBe(200);
+    const valBody = (await valRes.json()) as {valid: boolean; evidenceVerified: boolean};
+    expect(valBody.valid).toBe(true);
+    expect(valBody.evidenceVerified).toBe(true);
+
+    const seqItem = {
+      id: 'api-seq-1',
+      schemaVersion: '1.0.0',
+      itemType: 'seq',
+      specialty: 'Surgery',
+      topicId: 'biliary',
+      learningObjective: 'Describe RUQ ultrasound signs.',
+      intendedDifficulty: 'intermediate',
+      cognitiveLevel: 'apply',
+      maxMarks: 2,
+      estimatedMinutes: 4,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      prompt: 'List one ultrasound criterion of acute cholecystitis.',
+      subquestions: [],
+      expectedAnswerOutline: 'Gallbladder wall thickening > 3 mm.',
+      markingRubric: {
+        id: 'api-rubric-1',
+        totalMaxPoints: 2,
+        criteria: [{id: 'crit-1', description: 'Wall thickening', maxPoints: 2}],
+      },
+      evidenceReferences: [],
+    };
+
+    const bpRes = await app.request('/api/v1/assessment/blueprint', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        blueprint: {
+          id: 'bp-api-1',
+          title: 'Mixed Block',
+          questionTypeQuotas: {mcq: 1, seq: 1},
+          totalItems: 2,
+        },
+        items: [liveBody.items[0], seqItem],
+      }),
+    });
+    expect(bpRes.status).toBe(200);
+    const bpBody = (await bpRes.json()) as {satisfied: boolean; selectedItems: unknown[]};
+    expect(bpBody.satisfied).toBe(true);
+    expect(bpBody.selectedItems).toHaveLength(2);
+
+    // 6. Server-administered attempt rejects client-supplied items, requires server draft + X-Draft-Token,
+    //    never returns examinerAccessToken, isolates answer keys, and enforces examiner-only evaluation
+    const clientSuppliedBlocked = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'administered',
+        title: 'Client-Supplied Rejected',
+        items: [liveBody.items[0], seqItem],
+      }),
+    });
+    expect(clientSuppliedBlocked.status).toBe(400);
+
+    // Create a server-side draft via POST /api/v1/assessment/drafts (requires X-Author-Token)
+    const draftCreateRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Author-Token': serverAuthorToken,
+      },
+      body: JSON.stringify({
+        title: 'API Isolated Practice Draft',
+        items: [liveBody.items[0], seqItem],
+        policy: {
+          releaseCorrectnessOnSubmit: true,
+          releaseExplanationsOnSubmit: true,
+          attemptReusePolicy: 'single-use',
+        },
+      }),
+    });
+    expect(draftCreateRes.status).toBe(201);
+    const draftCreateRaw = await draftCreateRes.text();
+    expect(draftCreateRaw).not.toContain('correctOptionId');
+    expect(draftCreateRaw).not.toContain('markingRubric');
+    const createdDraft = JSON.parse(draftCreateRaw) as {
+      draftId: string;
+      draftAccessToken: string;
+      learnerPreviewItems: Array<Record<string, unknown>>;
+    };
+    expect(createdDraft.learnerPreviewItems).toHaveLength(2);
+
+    const attemptCreateRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': createdDraft.draftAccessToken,
+      },
+      body: JSON.stringify({
+        mode: 'administered',
+        draftId: createdDraft.draftId,
+        title: 'API Isolated Practice',
+      }),
+    });
+    expect(attemptCreateRes.status).toBe(201);
+    const createdText = await attemptCreateRes.text();
+    expect(createdText).not.toContain('examinerAccessToken');
+    expect(createdText).not.toContain(serverExaminerToken);
+    const created = JSON.parse(createdText) as {
+      attemptId: string;
+      learnerAccessToken: string;
+      snapshot: {items: Array<Record<string, unknown>>};
+    };
+    expect(JSON.stringify(created.snapshot)).not.toContain('correctOptionId');
+    expect(JSON.stringify(created.snapshot)).not.toContain('correctExplanation');
+    expect(JSON.stringify(created.snapshot)).not.toContain('markingRubric');
+
+    // Pre-submission results blocked for learner, and learner token blocked from ?view=examiner
+    const preResults = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/results`,
+      {headers: {'X-Attempt-Token': created.learnerAccessToken}},
+    );
+    expect(preResults.status).toBe(400);
+
+    const learnerExaminerViewBlocked = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/results?view=examiner`,
+      {headers: {'X-Examiner-Token': created.learnerAccessToken}},
+    );
+    expect(learnerExaminerViewBlocked.status).toBe(403);
+
+    // Submit learner responses
+    const submitRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/submit`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Attempt-Token': created.learnerAccessToken,
+        },
+        body: JSON.stringify({
+          responses: [
+            {
+              id: 'resp-mcq-1',
+              itemType: 'mcq',
+              itemId: String(liveBody.items[0]!.id),
+              selectedOptionId: 'opt-a',
+            },
+          ],
+        }),
+      },
+    );
+    expect(submitRes.status).toBe(200);
+    const submitBody = (await submitRes.json()) as {
+      score: {gradingStatus: string; pendingManualGradingCount: number};
+      explanationsReleased: boolean;
+    };
+    expect(submitBody.score.gradingStatus).toBe('partially-graded');
+    expect(submitBody.score.pendingManualGradingCount).toBe(1);
+    expect(submitBody.explanationsReleased).toBe(true);
+
+    // Learner token rejected on manual evaluation (403 EXAMINER_AUTHORIZATION_REQUIRED)
+    const learnerEvalBlocked = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': created.learnerAccessToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'bad-learner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 2}],
+            },
+          ],
+        }),
+      },
+    );
+    expect(learnerEvalBlocked.status).toBe(403);
+
+    // Examiner token accepted on manual evaluation (200)
+    const examinerEvalRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': serverExaminerToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'faculty-examiner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 2}],
+            },
+          ],
+        }),
+      },
+    );
+    expect(examinerEvalRes.status).toBe(200);
+    const evalBody = (await examinerEvalRes.json()) as {
+      score: {gradingStatus: string; marksAwarded: number; totalMarksAvailable: number};
+    };
+    expect(evalBody.score.gradingStatus).toBe('complete');
+    expect(evalBody.score.marksAwarded).toBe(3);
+
+    // Overwriting an existing evaluation without revision metadata fails closed (400),
+    // and succeeds with explicit revision.reason
+    const silentOverwriteRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': serverExaminerToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'faculty-examiner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 1}],
+            },
+          ],
+        }),
+      },
+    );
+    expect(silentOverwriteRes.status).toBe(400);
+
+    const revisedEvalRes = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': serverExaminerToken,
+        },
+        body: JSON.stringify({
+          evaluations: [
+            {
+              itemId: 'api-seq-1',
+              itemType: 'seq',
+              evaluatorId: 'faculty-examiner',
+              criterionScores: [{criterionId: 'crit-1', awardedPoints: 1}],
+              revision: {reason: 'Re-graded after rubric calibration review.'},
+            },
+          ],
+        }),
+      },
+    );
+    expect(revisedEvalRes.status).toBe(200);
+
+    // Reusing the already-consumed single-use draft token fails with 409 DRAFT_AUTHORIZATION_ALREADY_USED
+    const reuseBlocked = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': createdDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: createdDraft.draftId}),
+    });
+    expect(reuseBlocked.status).toBe(409);
+
+    // Issue additional single-use attempt authorizations via X-Author-Token
+    const auth2Res = await app.request(
+      `/api/v1/assessment/drafts/${createdDraft.draftId}/authorizations`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Author-Token': serverAuthorToken},
+        body: JSON.stringify({}),
+      },
+    );
+    expect(auth2Res.status).toBe(201);
+    const auth2 = (await auth2Res.json()) as {draftAccessToken: string};
+
+    const secondAttempt = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': auth2.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: createdDraft.draftId}),
+    });
+    expect(secondAttempt.status).toBe(201);
+
+    // Capacity exceeded (429) once active limit (2) reached
+    const auth3Res = await app.request(
+      `/api/v1/assessment/drafts/${createdDraft.draftId}/authorizations`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Author-Token': serverAuthorToken},
+        body: JSON.stringify({}),
+      },
+    );
+    expect(auth3Res.status).toBe(201);
+    const auth3 = (await auth3Res.json()) as {draftAccessToken: string};
+
+    const thirdAttempt = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': auth3.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: createdDraft.draftId}),
+    });
+    expect(thirdAttempt.status).toBe(429);
+  });
+
+  it('enforces server-controlled draft policies, fail-closed authoring auth before AI calls, and practice mode separation', async () => {
+    const authToken = createEphemeralTestToken();
+    const authorToken = createEphemeralTestToken();
+    const openaiCreateSpy = vi.fn();
+
+    // 1. Unconfigured ASSESSMENT_AUTHOR_TOKEN fails closed on privileged draft registration and privileged live generation
+    const unconfiguredApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AI_API_AUTH_TOKEN: authToken,
+        ENABLE_LIVE_AI: 'true',
+        OPENAI_API_KEY: createEphemeralTestToken(),
+      }),
+      {injectedClients: {openai: {responses: {create: openaiCreateSpy}}}},
+    );
+
+    const sampleMcq = {
+      id: 'mcq-policy-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Surgery',
+      topicId: 'biliary',
+      learningObjective: 'Identify Murphy sign.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which sign indicates focal RUQ tenderness?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+        {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+        {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+      ],
+      correctOptionId: 'opt-a',
+      correctExplanation: 'Murphy sign indicates focal RUQ tenderness.',
+      distractorExplanations: {},
+      evidenceReferences: [],
+    };
+
+    const unconfiguredDraftRes = await unconfiguredApp.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({items: [sampleMcq]}),
+    });
+    expect(unconfiguredDraftRes.status).toBe(403);
+    expect(((await unconfiguredDraftRes.json()) as {error: {code: string}}).error.code).toBe(
+      'AUTHOR_AUTHORIZATION_NOT_CONFIGURED',
+    );
+
+    // Author check runs BEFORE expensive/billable AI orchestrator execution (0 calls to openaiCreateSpy)
+    const ingestRes = await unconfiguredApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'policy-hardening.md',
+        specialty: 'Surgery',
+        chunkOptions: {maxChunkChars: 110, overlapChars: 0},
+        contentText: [
+          '## Concept 1\nMurphy sign indicates focal RUQ tenderness.',
+          '## Concept 2\nGallbladder wall thickening > 3 mm supports acute cholecystitis.',
+          '## Concept 3\nClearing the hepatocystic triangle reduces bile duct injury risk.',
+          '## Concept 4\nEarly cholecystectomy shortens hospital length of stay.',
+        ].join('\n\n'),
+      }),
+    });
+    const {ingestion} = (await ingestRes.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+
+    const blockedLiveGen = await unconfiguredApp.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        mode: 'administered',
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'openai',
+        },
+      }),
+    });
+    expect(blockedLiveGen.status).toBe(403);
+    expect(((await blockedLiveGen.json()) as {error: {code: string}}).error.code).toBe(
+      'AUTHOR_AUTHORIZATION_NOT_CONFIGURED',
+    );
+    expect(openaiCreateSpy).not.toHaveBeenCalled();
+
+    // Open local mock self-study authoring remains credential-free when ASSESSMENT_AUTHOR_TOKEN is unset
+    const localSelfStudyGen = await unconfiguredApp.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'authoring',
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'mock',
+        },
+      }),
+    });
+    expect(localSelfStudyGen.status).toBe(200);
+    const selfStudyBody = (await localSelfStudyGen.json()) as {authorizationScope: string};
+    expect(selfStudyBody.authorizationScope).toBe('open-local-self-study');
+
+    // 2. Configured ASSESSMENT_AUTHOR_TOKEN enforces policy immutability & blocks learner tampering
+    const configuredApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ASSESSMENT_AUTHOR_TOKEN: authorToken,
+        ASSESSMENT_MAX_ACTIVE_ATTEMPTS: '10',
+      }),
+    );
+
+    const draftRes = await configuredApp.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({
+        title: 'Strict Policy Assessment',
+        items: [sampleMcq],
+        policy: {
+          releaseCorrectnessOnSubmit: false,
+          releaseExplanationsOnSubmit: false,
+          releaseAggregateScoreWhenCorrectnessWithheld: false,
+          attemptReusePolicy: 'single-use',
+        },
+      }),
+    });
+    expect(draftRes.status).toBe(201);
+    const strictDraft = (await draftRes.json()) as {draftId: string; draftAccessToken: string};
+
+    // Learner attempting to tamper with releaseExplanationsOnSubmit or negativeMarking is rejected (400)
+    const tamperRes = await configuredApp.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': strictDraft.draftAccessToken,
+      },
+      body: JSON.stringify({
+        mode: 'administered',
+        draftId: strictDraft.draftId,
+        releaseExplanationsOnSubmit: true,
+        negativeMarking: {enabled: false, incorrectPenaltyRatio: 0, floorItemScoreAtZero: true},
+      }),
+    });
+    expect(tamperRes.status).toBe(400);
+
+    // Practice mode permits configurable policies and unrestricted repetition
+    const practice1 = await configuredApp.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'practice',
+        items: [sampleMcq],
+        releaseCorrectnessOnSubmit: true,
+        releaseExplanationsOnSubmit: true,
+      }),
+    });
+    expect(practice1.status).toBe(201);
+
+    const practice2 = await configuredApp.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: 'practice',
+        items: [sampleMcq],
+        releaseCorrectnessOnSubmit: false,
+        releaseExplanationsOnSubmit: false,
+      }),
+    });
+    expect(practice2.status).toBe(201);
+  });
+
+  it('blocks cross-mode draft authorization bypass, preserves atomic consumption, and supports practice drafts + authorized re-issuance', async () => {
+    let clockMs = 1_765_003_000_000;
+    const authorToken = createEphemeralTestToken();
+    const app = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ASSESSMENT_AUTHOR_TOKEN: authorToken,
+        ASSESSMENT_MAX_ACTIVE_ATTEMPTS: '1',
+        ASSESSMENT_ATTEMPT_TTL_MS: '10000',
+        ASSESSMENT_DRAFT_TTL_MS: '60000',
+      }),
+      {now: () => clockMs},
+    );
+
+    const protectedMcq = {
+      id: 'mcq-xmode-api-1',
+      schemaVersion: '1.0.0',
+      itemType: 'mcq',
+      specialty: 'Surgery',
+      topicId: 'biliary',
+      learningObjective: 'Identify Murphy sign.',
+      intendedDifficulty: 'foundational',
+      cognitiveLevel: 'remember',
+      maxMarks: 1,
+      estimatedMinutes: 1.5,
+      contentOrigin: 'synthetic',
+      evidenceVerificationStatus: 'unverified',
+      reviewStatus: 'review-required',
+      medicallyReviewed: false,
+      clinicallyValidated: false,
+      stem: 'Which sign indicates focal RUQ tenderness?',
+      options: [
+        {id: 'opt-a', label: 'A', text: 'Murphy sign'},
+        {id: 'opt-b', label: 'B', text: 'Psoas sign'},
+        {id: 'opt-c', label: 'C', text: 'Rovsing sign'},
+      ],
+      correctOptionId: 'opt-a',
+      correctExplanation: 'SECRET_CROSS_MODE_ANSWER_KEY_TEXT',
+      distractorExplanations: {},
+      evidenceReferences: [],
+    };
+
+    const adminDraftRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({
+        title: 'Protected Administered Exam',
+        items: [protectedMcq],
+        permittedWorkflow: 'administered',
+        policy: {
+          releaseCorrectnessOnSubmit: false,
+          releaseExplanationsOnSubmit: false,
+          releaseAggregateScoreWhenCorrectnessWithheld: false,
+          attemptReusePolicy: 'single-use',
+        },
+      }),
+    });
+    expect(adminDraftRes.status).toBe(201);
+    const adminDraft = (await adminDraftRes.json()) as {
+      draftId: string;
+      draftAccessToken: string;
+    };
+
+    // Regression 1 & 6: Administered draft token CANNOT create a practice attempt; zero answer keys leaked
+    const crossModeAttemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({
+        mode: 'practice',
+        draftId: adminDraft.draftId,
+        releaseCorrectnessOnSubmit: true,
+        releaseExplanationsOnSubmit: true,
+      }),
+    });
+    expect(crossModeAttemptRes.status).toBe(403);
+    const crossModeRaw = await crossModeAttemptRes.text();
+    expect(crossModeRaw).not.toContain('correctOptionId');
+    expect(crossModeRaw).not.toContain('SECRET_CROSS_MODE_ANSWER_KEY_TEXT');
+    expect((JSON.parse(crossModeRaw) as {error: {code: string}}).error.code).toBe(
+      'DRAFT_WORKFLOW_MISMATCH',
+    );
+
+    // Start the single permitted administered attempt (consumes adminDraft.draftAccessToken)
+    const adminAttemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(adminAttemptRes.status).toBe(201);
+
+    // Regression 2 & 6: Consumed administered token CANNOT be reused via practice OR administered workflows
+    const consumedCrossModeRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: adminDraft.draftId}),
+    });
+    expect(consumedCrossModeRes.status).toBe(403);
+    const consumedCrossRaw = await consumedCrossModeRes.text();
+    expect(consumedCrossRaw).not.toContain('SECRET_CROSS_MODE_ANSWER_KEY_TEXT');
+
+    const consumedAdminRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': adminDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(consumedAdminRes.status).toBe(409);
+
+    // Regression 3 & 5: Authorized re-issuance works, and failed creation (429 capacity=1) does NOT consume the token
+    const reissuedRes = await app.request(
+      `/api/v1/assessment/drafts/${adminDraft.draftId}/authorizations`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+        body: JSON.stringify({}),
+      },
+    );
+    expect(reissuedRes.status).toBe(201);
+    const reissued = (await reissuedRes.json()) as {draftAccessToken: string};
+
+    const capacityBlockedRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': reissued.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(capacityBlockedRes.status).toBe(429);
+
+    // Advance clock past attempt TTL (10s) to free capacity; previously-failed token MUST still succeed
+    clockMs += 11_000;
+    const retriedAfterCapacityRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': reissued.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: adminDraft.draftId}),
+    });
+    expect(retriedAfterCapacityRes.status).toBe(201);
+
+    // Regression 4: Practice-specific drafts and ordinary practice repetition remain functional
+    clockMs += 11_000;
+    const practiceDraftRes = await app.request('/api/v1/assessment/drafts', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Author-Token': authorToken},
+      body: JSON.stringify({
+        title: 'Practice-Specific Draft',
+        items: [protectedMcq],
+        permittedWorkflow: 'practice',
+      }),
+    });
+    expect(practiceDraftRes.status).toBe(201);
+    const practiceDraft = (await practiceDraftRes.json()) as {
+      draftId: string;
+      draftAccessToken: string;
+    };
+
+    const pAttempt1 = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': practiceDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: practiceDraft.draftId}),
+    });
+    expect(pAttempt1.status).toBe(201);
+
+    clockMs += 11_000;
+    const pAttempt2 = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': practiceDraft.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'practice', draftId: practiceDraft.draftId}),
+    });
+    expect(pAttempt2.status).toBe(201);
+  });
+
+  it('fails closed on examiner endpoints when ASSESSMENT_EXAMINER_TOKEN is unconfigured', async () => {
+    const app = createApp(loadServerConfig({NODE_ENV: 'test'}));
+    const ingestRes = await app.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'fail-closed-examiner.md',
+        specialty: 'Surgery',
+        chunkOptions: {maxChunkChars: 110, overlapChars: 0},
+        contentText: [
+          '## Concept 1\nMurphy sign indicates focal RUQ tenderness.',
+          '## Concept 2\nGallbladder wall thickening > 3 mm supports acute cholecystitis.',
+          '## Concept 3\nClearing the hepatocystic triangle reduces bile duct injury risk.',
+          '## Concept 4\nEarly cholecystectomy shortens hospital length of stay.',
+        ].join('\n\n'),
+      }),
+    });
+    const {ingestion} = (await ingestRes.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+    const genRes = await app.request('/api/v1/assessment/generate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        request: {
+          itemType: 'mcq',
+          count: 1,
+          specialty: 'Surgery',
+          topicId: 'biliary',
+          providerId: 'mock',
+        },
+      }),
+    });
+    const genBody = (await genRes.json()) as {draftId: string; draftAccessToken: string};
+    const attemptRes = await app.request('/api/v1/assessment/attempts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Draft-Token': genBody.draftAccessToken,
+      },
+      body: JSON.stringify({mode: 'administered', draftId: genBody.draftId}),
+    });
+    const created = (await attemptRes.json()) as {attemptId: string; learnerAccessToken: string};
+
+    const randomAttemptToken = randomBytes(24).toString('hex');
+    const unconfiguredExaminerView = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/results?view=examiner`,
+      {headers: {'X-Examiner-Token': randomAttemptToken}},
+    );
+    expect(unconfiguredExaminerView.status).toBe(403);
+    const unconfViewBody = (await unconfiguredExaminerView.json()) as {error: {code: string}};
+    expect(unconfViewBody.error.code).toBe('EXAMINER_AUTHORIZATION_NOT_CONFIGURED');
+
+    const unconfiguredEval = await app.request(
+      `/api/v1/assessment/attempts/${created.attemptId}/evaluate`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Examiner-Token': randomAttemptToken,
+        },
+        body: JSON.stringify({evaluations: []}),
+      },
+    );
+    expect(unconfiguredEval.status).toBe(403);
+    const unconfEvalBody = (await unconfiguredEval.json()) as {error: {code: string}};
+    expect(unconfEvalBody.error.code).toBe('EXAMINER_AUTHORIZATION_NOT_CONFIGURED');
+  });
 });

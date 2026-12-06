@@ -11,6 +11,7 @@ import {defineConfig, Plugin} from 'vite';
 const FORBIDDEN_SERVER_SPECIFIERS = [
   '@medforge/providers-server',
   '@medforge/knowledge-server',
+  '@medforge/assessment-server',
   '@medforge/api',
   '@anthropic-ai/sdk',
   '@google/genai',
@@ -23,6 +24,7 @@ const FORBIDDEN_SERVER_SPECIFIERS = [
 const FORBIDDEN_PATH_SEGMENTS = [
   '/packages/providers-server',
   '/packages/knowledge-server',
+  '/packages/assessment-server',
   '/apps/api',
   '/node_modules/@anthropic-ai/sdk',
   '/node_modules/@google/genai',

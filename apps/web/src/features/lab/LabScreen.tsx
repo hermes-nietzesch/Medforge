@@ -32,6 +32,7 @@ import {
 import {StatusBadge} from '../../components/StatusBadge';
 import {LAB_DEMO_SECTIONS} from '../../fixtures/prototypeFixtures';
 import {LabPreviewSection} from '../../types';
+import {AssessmentPanel} from './AssessmentPanel';
 import {
   ingestLabDocument,
   LabApiError,
@@ -110,6 +111,7 @@ export const LabScreen = () => {
   const [searchQuery, setSearchQuery] = useState<string>('Murphy sign ultrasound');
   const [retrievalResult, setRetrievalResult] = useState<RetrievalResult | null>(null);
   const [mockEnrichment, setMockEnrichment] = useState<KnowledgeEnrichmentOutput | null>(null);
+  const [labMode, setLabMode] = useState<'knowledge' | 'assessment'>('knowledge');
 
   const [isIngesting, setIsIngesting] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
@@ -385,16 +387,70 @@ export const LabScreen = () => {
       exit={{opacity: 0, x: -20}}
       className="max-w-4xl mx-auto px-6 pt-8 space-y-8 pb-40"
     >
-      <section>
-        <div className="flex flex-wrap items-center gap-3 mb-2">
-          <h1 className="text-4xl font-extrabold tracking-tight text-white">AI Lab</h1>
-          <StatusBadge label="Deterministic Knowledge Engine" />
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-4xl font-extrabold tracking-tight text-white">AI Lab</h1>
+            <StatusBadge
+              label={
+                labMode === 'knowledge'
+                  ? 'Deterministic Knowledge Engine'
+                  : 'Source-Grounded Assessment Studio'
+              }
+            />
+          </div>
+          <div
+            role="tablist"
+            aria-label="AI Lab mode switcher"
+            className="inline-flex rounded-full bg-surface-container-high p-1 border border-white/10"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={labMode === 'knowledge'}
+              onClick={() => setLabMode('knowledge')}
+              className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                labMode === 'knowledge'
+                  ? 'bg-primary text-on-primary'
+                  : 'text-on-surface-variant hover:text-white'
+              }`}
+            >
+              Knowledge Engine
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={labMode === 'assessment'}
+              onClick={() => setLabMode('assessment')}
+              className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                labMode === 'assessment'
+                  ? 'bg-primary text-on-primary'
+                  : 'text-on-surface-variant hover:text-white'
+              }`}
+            >
+              Assessment Studio
+            </button>
+          </div>
         </div>
         <p className="text-on-surface-variant text-lg">
-          Ingest educational Plain Text, Markdown, or text-based PDFs deterministically without
-          external AI credentials or automatic third-party transmission.
+          {labMode === 'knowledge'
+            ? 'Ingest educational Plain Text, Markdown, or text-based PDFs deterministically without external AI credentials or automatic third-party transmission.'
+            : 'Build, preview, and administer source-grounded MCQ, SEQ, and OSCE draft assessments with server-side answer-key isolation.'}
         </p>
       </section>
+
+      {labMode === 'assessment' && (
+        <AssessmentPanel
+          activeDocument={activeDoc ?? null}
+          chunks={ingestion?.chunks ?? []}
+          knowledgeObject={knowledgeObject}
+          isIngesting={isIngesting}
+          onIngestSyntheticSample={handleIngestSyntheticSample}
+        />
+      )}
+
+      {labMode === 'knowledge' && (
+        <>
 
       <div
         role="alert"
@@ -802,6 +858,8 @@ export const LabScreen = () => {
             </div>
           </div>
         </section>
+      )}
+        </>
       )}
     </motion.div>
   );

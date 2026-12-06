@@ -97,6 +97,43 @@ const TASK_CONTENT: Record<
       'Simulated offline demonstration output only; verify all claims against source excerpts and accredited guidelines.',
     ],
   }),
+  'assessment-mcq-generation': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample single-best-answer MCQ proposal generated offline for "${prompt}". No live AI model was called.`,
+    keyPoints: [
+      'Proposed MCQ requires educator review and verbatim source verification prior to use.',
+      'Simulated difficulty labels are not calibrated psychometric parameters.',
+    ],
+    studyQuestions: [
+      'Does each distractor remain unambiguously distinguishable from the documented best answer?',
+    ],
+    cautions: [
+      'Simulated offline assessment demonstration only; medicallyReviewed=false and clinicallyValidated=false.',
+    ],
+  }),
+  'assessment-seq-generation': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample structured short-essay proposal with marking criteria generated offline for "${prompt}".`,
+    keyPoints: [
+      'Criterion-based rubrics require human evaluator scoring rather than naive keyword grading.',
+    ],
+    studyQuestions: [
+      'Do all marking criteria reconcile cleanly to item maxMarks?',
+    ],
+    cautions: [
+      'Simulated offline assessment demonstration only; requires educator review.',
+    ],
+  }),
+  'assessment-osce-generation': (prompt) => ({
+    summary: `[SIMULATED MOCK OUTPUT] Sample fictional educational OSCE station proposal generated offline for "${prompt}".`,
+    keyPoints: [
+      'Checklist outcomes distinguish not-performed, partially-performed, and performed-adequately.',
+    ],
+    studyQuestions: [
+      'Are critical actions explicitly identified and anchored to examiner checklist criteria?',
+    ],
+    cautions: [
+      'Fictional educational OSCE station only; not clinical certification or real patient examination.',
+    ],
+  }),
 };
 
 /**
@@ -124,6 +161,9 @@ export class MockAIProvider implements AIProvider {
         'mcq-generation',
         'mentor-guidance',
         'knowledge-extraction',
+        'assessment-mcq-generation',
+        'assessment-seq-generation',
+        'assessment-osce-generation',
       ],
       supportsStreaming: false,
       supportsCancellation: true,

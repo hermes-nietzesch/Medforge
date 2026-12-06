@@ -127,4 +127,70 @@ describe('Executable developer examples', () => {
     expect(enrichOut.allClaimsEvidenceVerified).toBe(true);
     expect(enrichOut.medicallyValidated).toBe(false);
   }, 20000);
+
+  it('runs all ten Sprint 3 deterministic & mock assessment engine examples offline', () => {
+    const mcqOut = runExample('examples/assessment-mcq-build-validate.ts');
+    expect(mcqOut.example).toBe('assessment-mcq-build-validate');
+    expect(mcqOut.valid).toBe(true);
+    expect(mcqOut.evidenceVerified).toBe(true);
+    expect(mcqOut.medicallyValidated).toBe(false);
+
+    const seqOut = runExample('examples/assessment-seq-rubric-score.ts');
+    expect(seqOut.example).toBe('assessment-seq-rubric-score');
+    expect(seqOut.pendingStatus).toBe('pending-manual-grading');
+    expect(seqOut.evaluatedStatus).toBe('manually-evaluated');
+    expect(seqOut.marksAwarded).toBe(2);
+
+    const osceOut = runExample('examples/assessment-osce-checklist-score.ts');
+    expect(osceOut.example).toBe('assessment-osce-checklist-score');
+    expect(osceOut.gradingStatus).toBe('manually-evaluated');
+    expect(osceOut.criticalActionOmissions).toEqual(['chk-murphy']);
+    expect(osceOut.clinicallyValidated).toBe(false);
+
+    const bpOut = runExample('examples/assessment-blueprint-assembly.ts');
+    expect(bpOut.example).toBe('assessment-blueprint-assembly');
+    expect(bpOut.satisfied).toBe(true);
+    expect(bpOut.impossibleSatisfied).toBe(false);
+
+    const genOut = runExample('examples/assessment-offline-generation.ts');
+    expect(genOut.example).toBe('assessment-offline-generation');
+    expect(genOut.status).toBe('ok');
+    expect(genOut.generatedCount).toBe(2);
+    expect(genOut.medicallyReviewed).toBe(false);
+
+    const fabOut = runExample('examples/assessment-fabricated-evidence-rejection.ts');
+    expect(fabOut.example).toBe('assessment-fabricated-evidence-rejection');
+    expect(fabOut.valid).toBe(false);
+    expect(fabOut.evidenceVerified).toBe(false);
+
+    const lifeOut = runExample('examples/assessment-attempt-lifecycle.ts');
+    expect(lifeOut.example).toBe('assessment-attempt-lifecycle');
+    expect(lifeOut.learnerSnapshotHasCorrectOptionId).toBe(false);
+    expect(lifeOut.finalGradingStatus).toBe('complete');
+    expect(lifeOut.explanationsReleased).toBe(true);
+
+    const perfOut = runExample('examples/assessment-performance-summary.ts');
+    expect(perfOut.example).toBe('assessment-performance-summary');
+    expect(perfOut.attemptCount).toBe(1);
+    expect(perfOut.medicallyReviewed).toBe(false);
+
+    const benchOut = runExample('examples/assessment-quality-benchmark.ts');
+    expect(benchOut.example).toBe('assessment-quality-benchmark');
+    expect(benchOut.evaluationScope).toBe(
+      'synthetic-software-evaluation-not-clinical-validation',
+    );
+    expect(benchOut.failedCases).toBe(0);
+    expect(benchOut.expectedValidAcceptanceRate).toBe(1);
+    expect(benchOut.expectedInvalidRejectionRate).toBe(1);
+    expect(benchOut.evidenceVerificationAccuracy).toBe(1);
+    expect(benchOut.scoringCorrectnessRate).toBe(1);
+    expect(benchOut.answerKeyIsolationPassed).toBe(true);
+    expect(benchOut.medicallyValidated).toBe(false);
+
+    const mockAiOut = runExample('examples/assessment-mock-ai-proposal.ts');
+    expect(mockAiOut.example).toBe('assessment-mock-ai-proposal');
+    expect(mockAiOut.executionMode).toBe('mock');
+    expect(mockAiOut.simulated).toBe(true);
+    expect(mockAiOut.medicallyReviewed).toBe(false);
+  }, 30000);
 });

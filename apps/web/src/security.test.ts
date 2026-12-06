@@ -82,6 +82,7 @@ describe('@medforge/web security and boundary checks', () => {
     expect(appPkg.dependencies?.['@medforge/api']).toBeUndefined();
     expect(appPkg.dependencies?.['@medforge/providers-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@medforge/knowledge-server']).toBeUndefined();
+    expect(appPkg.dependencies?.['@medforge/assessment-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@anthropic-ai/sdk']).toBeUndefined();
     expect(appPkg.dependencies?.['@google/genai']).toBeUndefined();
     expect(appPkg.dependencies?.['openai']).toBeUndefined();
@@ -103,6 +104,10 @@ describe('@medforge/web security and boundary checks', () => {
 
     await expect(
       runNegativeBundle("import {ingestDocumentBuffer} from '@medforge/knowledge-server'; export {ingestDocumentBuffer};"),
+    ).rejects.toThrow(/Security policy violation/);
+
+    await expect(
+      runNegativeBundle("import {InMemoryAssessmentAttemptStore} from '@medforge/assessment-server'; export {InMemoryAssessmentAttemptStore};"),
     ).rejects.toThrow(/Security policy violation/);
 
     await expect(

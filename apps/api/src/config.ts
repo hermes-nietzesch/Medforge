@@ -14,6 +14,9 @@ const DEFAULT_ALLOWED_TASKS: AIProviderTask[] = [
   'mcq-generation',
   'mentor-guidance',
   'knowledge-extraction',
+  'assessment-mcq-generation',
+  'assessment-seq-generation',
+  'assessment-osce-generation',
 ];
 
 const OptionalTokenSchema = z
@@ -44,6 +47,13 @@ const RawServerEnvSchema = z.object({
   KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS: z.coerce.number().int().min(1).max(16).default(2),
   KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST: z.coerce.number().int().min(1).max(50).default(25),
   KNOWLEDGE_MAX_CHUNKS_PER_REQUEST: z.coerce.number().int().min(1).max(500).default(250),
+  ASSESSMENT_EXAMINER_TOKEN: OptionalTokenSchema,
+  ASSESSMENT_AUTHOR_TOKEN: OptionalTokenSchema,
+  ASSESSMENT_MAX_ITEMS_PER_REQUEST: z.coerce.number().int().min(1).max(200).default(50),
+  ASSESSMENT_MAX_ACTIVE_ATTEMPTS: z.coerce.number().int().min(1).max(1000).default(100),
+  ASSESSMENT_ATTEMPT_TTL_MS: z.coerce.number().int().min(5000).max(86400000).default(1800000),
+  ASSESSMENT_MAX_ACTIVE_DRAFTS: z.coerce.number().int().min(1).max(1000).default(100),
+  ASSESSMENT_DRAFT_TTL_MS: z.coerce.number().int().min(5000).max(86400000).default(1800000),
 });
 
 export interface ServerConfig {
@@ -67,6 +77,13 @@ export interface ServerConfig {
   knowledgeMaxConcurrentExtractions: number;
   knowledgeMaxDocumentsPerRequest: number;
   knowledgeMaxChunksPerRequest: number;
+  assessmentExaminerToken?: string;
+  assessmentAuthorToken?: string;
+  assessmentMaxItemsPerRequest: number;
+  assessmentMaxActiveAttempts: number;
+  assessmentAttemptTtlMs: number;
+  assessmentMaxActiveDrafts: number;
+  assessmentDraftTtlMs: number;
 }
 
 /**
@@ -95,6 +112,13 @@ export function loadServerConfig(
     KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS: env.KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS || undefined,
     KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST: env.KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST || undefined,
     KNOWLEDGE_MAX_CHUNKS_PER_REQUEST: env.KNOWLEDGE_MAX_CHUNKS_PER_REQUEST || undefined,
+    ASSESSMENT_EXAMINER_TOKEN: env.ASSESSMENT_EXAMINER_TOKEN,
+    ASSESSMENT_AUTHOR_TOKEN: env.ASSESSMENT_AUTHOR_TOKEN,
+    ASSESSMENT_MAX_ITEMS_PER_REQUEST: env.ASSESSMENT_MAX_ITEMS_PER_REQUEST || undefined,
+    ASSESSMENT_MAX_ACTIVE_ATTEMPTS: env.ASSESSMENT_MAX_ACTIVE_ATTEMPTS || undefined,
+    ASSESSMENT_ATTEMPT_TTL_MS: env.ASSESSMENT_ATTEMPT_TTL_MS || undefined,
+    ASSESSMENT_MAX_ACTIVE_DRAFTS: env.ASSESSMENT_MAX_ACTIVE_DRAFTS || undefined,
+    ASSESSMENT_DRAFT_TTL_MS: env.ASSESSMENT_DRAFT_TTL_MS || undefined,
   });
 
   if (!parsed.success) {
@@ -126,6 +150,14 @@ export function loadServerConfig(
 
   if (parsed.data.AI_API_AUTH_TOKEN && parsed.data.AI_API_AUTH_TOKEN.length < 16) {
     throw new Error('AI_API_AUTH_TOKEN must be at least 16 characters when configured');
+  }
+
+  if (parsed.data.ASSESSMENT_EXAMINER_TOKEN && parsed.data.ASSESSMENT_EXAMINER_TOKEN.length < 16) {
+    throw new Error('ASSESSMENT_EXAMINER_TOKEN must be at least 16 characters when configured');
+  }
+
+  if (parsed.data.ASSESSMENT_AUTHOR_TOKEN && parsed.data.ASSESSMENT_AUTHOR_TOKEN.length < 16) {
+    throw new Error('ASSESSMENT_AUTHOR_TOKEN must be at least 16 characters when configured');
   }
 
   const allowedTasks: AIProviderTask[] = parsed.data.AI_ALLOWED_TASKS
@@ -165,5 +197,12 @@ export function loadServerConfig(
     knowledgeMaxConcurrentExtractions: parsed.data.KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS,
     knowledgeMaxDocumentsPerRequest: parsed.data.KNOWLEDGE_MAX_DOCUMENTS_PER_REQUEST,
     knowledgeMaxChunksPerRequest: parsed.data.KNOWLEDGE_MAX_CHUNKS_PER_REQUEST,
+    assessmentExaminerToken: parsed.data.ASSESSMENT_EXAMINER_TOKEN,
+    assessmentAuthorToken: parsed.data.ASSESSMENT_AUTHOR_TOKEN,
+    assessmentMaxItemsPerRequest: parsed.data.ASSESSMENT_MAX_ITEMS_PER_REQUEST,
+    assessmentMaxActiveAttempts: parsed.data.ASSESSMENT_MAX_ACTIVE_ATTEMPTS,
+    assessmentAttemptTtlMs: parsed.data.ASSESSMENT_ATTEMPT_TTL_MS,
+    assessmentMaxActiveDrafts: parsed.data.ASSESSMENT_MAX_ACTIVE_DRAFTS,
+    assessmentDraftTtlMs: parsed.data.ASSESSMENT_DRAFT_TTL_MS,
   };
 }

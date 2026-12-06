@@ -4,9 +4,9 @@
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `0.4.0-dev` (Sprint 2) | Active development (`feat/medical-knowledge-engine`) | Deterministic knowledge engine, server-only PDF ingestion, Sprint 1 controls merged |
-| `0.3.0-dev` (`main`) | Merged Sprint 1 baseline (`781c6bc`) | Provider-independent AI integration & security closeout (Apache-2.0) |
-| `< 0.3.0` | Unsupported | Earlier prototype milestones |
+| `0.5.0-dev` (Sprint 3) | Active development (`feat/medical-assessment-engine`) | Source-grounded assessment engine, answer-key isolation & examiner role controls |
+| `0.4.0-dev` (`main`) | Merged Sprint 2 baseline (`2bdde66`) | Deterministic knowledge engine & server-only PDF ingestion |
+| `< 0.4.0` | Unsupported | Earlier prototype milestones |
 
 ## Reporting a Vulnerability
 
@@ -18,13 +18,14 @@ If you discover a security vulnerability, credential leak, or unsafe configurati
 
 MedForge enforces structural separation between browser code and live AI provider credentials:
 
-1. **Dedicated Server-Only Packages (`@medforge/providers-server` & `@medforge/knowledge-server`):** Live AI SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live exclusively in `packages/providers-server`; binary PDF parsing (`pdfjs-dist`) and server enrichment live exclusively in `packages/knowledge-server`. `@medforge/providers` and `@medforge/knowledge` stay credential-free and pure TypeScript.
-2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` checks both `resolveId()` and post-resolution `load()` hooks to fail builds immediately on static, dynamic, side-effect, re-export, alias, or relative imports targeting `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/api`, `pdfjs-dist`, `hono`, `@hono/node-server`, or any live AI SDK (verified via real negative Vite build tests in `apps/web/src/security.test.ts`).
-3. **Runtime Execution Guards:** `assertServerRuntime()` and `assertKnowledgeServerRuntime()` throw `BROWSER_EXECUTION_FORBIDDEN` if executed when `window` or `document` is defined.
+1. **Dedicated Server-Only Packages (`@medforge/providers-server`, `@medforge/knowledge-server`, & `@medforge/assessment-server`):** Live AI SDKs (`@anthropic-ai/sdk`, `@google/genai`, `openai`) live in `packages/providers-server`; binary PDF parsing (`pdfjs-dist`) and knowledge enrichment live in `packages/knowledge-server`; server-only AI assessment generation and answer-key isolated attempt stores live in `packages/assessment-server`. Client-safe packages (`@medforge/providers`, `@medforge/knowledge`, `@medforge/assessment`) remain credential-free.
+2. **Bundler Import Guard (`apps/web/vite.config.ts`):** `forbidServerOnlyImports()` checks both `resolveId()` and post-resolution `load()` hooks to fail builds immediately on static, dynamic, side-effect, re-export, alias, or relative imports targeting `@medforge/providers-server`, `@medforge/knowledge-server`, `@medforge/assessment-server`, `@medforge/api`, `pdfjs-dist`, `hono`, `@hono/node-server`, or any live AI SDK (verified via real negative Vite build tests in `apps/web/src/security.test.ts`).
+3. **Runtime Execution Guards:** `assertServerRuntime()`, `assertKnowledgeServerRuntime()`, and `assertAssessmentServerRuntime()` throw `BROWSER_EXECUTION_FORBIDDEN` if executed when `window` or `document` is defined.
 4. **Automated Boundary & CI Checks:**
-   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 8 workspaces and `examples/*.ts`.
-   - GitHub Actions CI builds `@medforge/web` with sentinel API keys and fails if any sentinel, AI SDK, `pdfjs-dist`, `@medforge/providers-server`, or `@medforge/knowledge-server` identifier appears in `apps/web/dist/`.
-5. **No `VITE_*` Secrets & No Credentials in Logs/Responses:** API keys are loaded strictly server-side in `loadProviderConfig()`, raw SDK errors are sanitized by `normalizeProviderSdkError()`, and prompts/context/topicIds/responses/keys are never emitted in routine logs or API responses.
+   - `packages/core/src/boundaries.test.ts` detects static, side-effect, re-export, dynamic `import()`, template `import()`, `require()`, `createRequire()`, `@/` aliases, and relative-path bypasses across all 10 workspaces and `examples/*.ts`.
+   - GitHub Actions CI builds `@medforge/web` with sentinel API keys and fails if any sentinel, AI SDK, `pdfjs-dist`, `ASSESSMENT_EXAMINER_TOKEN`, `ASSESSMENT_AUTHOR_TOKEN`, `@medforge/providers-server`, `@medforge/knowledge-server`, or `@medforge/assessment-server` appears in `apps/web/dist/`.
+5. **Answer-Key Isolation & Role Separation (`@medforge/assessment-server` & `@medforge/api`):** Administered mode (default) retains complete generated items server-side in `InMemoryAssessmentDraftStore` (transmitting zero answer keys, rubrics, or OSCE checklists to browsers). Attempt creation strips answer keys and OSCE checklist previews (`LearnerVisibleAssessmentItem`) and returns only `learnerAccessToken` (never disclosing examiner credentials). Manual evaluation (`/evaluate`) and examiner result views (`?view=examiner`) fail closed (`403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED`) unless server-configured `ASSESSMENT_EXAMINER_TOKEN` matches `X-Examiner-Token` via SHA-256 + `crypto.timingSafeEqual`, rejecting learner/invalid tokens with `403 EXAMINER_AUTHORIZATION_REQUIRED`. See [docs/ASSESSMENT_SECURITY.md](docs/ASSESSMENT_SECURITY.md).
+6. **No `VITE_*` Secrets & No Credentials in Logs/Responses:** API keys are loaded strictly server-side in `loadProviderConfig()`, raw SDK errors are sanitized by `normalizeProviderSdkError()`, and prompts/context/topicIds/responses/keys are never emitted in routine logs or API responses.
 
 ## Backend Execution & Abuse Controls (`@medforge/api` & `@medforge/providers-server`)
 

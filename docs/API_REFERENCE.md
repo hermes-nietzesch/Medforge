@@ -84,3 +84,34 @@ Dedicated knowledge enrichment endpoint routing through `enrichKnowledgeWithOrch
 - **Mock Mode (`providerId: 'mock'`, used exclusively by `@medforge/web` AI Lab):** Generates simulated proposals locally and verifies every excerpt span without network calls or credentials.
 - **Live Mode (`providerId: 'anthropic' | 'gemini' | 'openai'`):** Requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, `liveConcurrencyLimiter`, and strict `AIKnowledgeEnrichmentProposal` output from the provider (`502 INVALID_KNOWLEDGE_PROPOSAL` on malformed live responses with zero fallback to simulated content).
 - **Integrity & Privacy:** Rejects inconsistent documents/chunks with `400 SOURCE_INTEGRITY_ERROR` and blocks potential PHI heuristics (`400 POTENTIAL_PHI_DETECTED`) prior to AI orchestration.
+
+## 9. `POST /api/v1/assessment/validate`
+
+Validates an `AssessmentItem` payload deterministically via `validateAssessmentItem` (`200 OK`), checking schema invariants, duplicate distractors, rubric mark sums, surface heuristics, and (when `documents`/`chunks` are provided) exact UTF-16 source excerpt offsets. Preserves `medicallyValidated: false` and `clinicallyValidated: false`.
+
+## 10. `POST /api/v1/assessment/blueprint`
+
+Takes `{ blueprint, items, seed?, maxSearchSteps? }`, enforces `ASSESSMENT_MAX_ITEMS_PER_REQUEST`, and executes `assembleAssessmentFromBlueprint` (`200 OK`). Returns `{ satisfied, status, searchBudgetExhausted, blueprintId, selectedItems, totalMarks, estimatedMinutes, unmetConstraints, resolutionNotes }` — rejecting conflicting duplicate item IDs (`status: 'invalid-input'`) and distinguishing `impossible` from `search-budget-exhausted` without silently substituting unrelated items.
+
+## 11. `POST /api/v1/assessment/generate`
+
+Routes `{ mode?, title?, document, chunks, knowledgeObjects?, request, maxTokens? }` through `generateAssessmentWithOrchestrator`:
+
+- **Administered Mode (`mode: 'administered'`, default):** Stores complete generated items strictly server-side inside `InMemoryAssessmentDraftStore` (`ASSESSMENT_MAX_ACTIVE_DRAFTS`, `ASSESSMENT_DRAFT_TTL_MS`) and returns `{ status, code, message, mode: 'administered', answerKeysRetainedServerSide: true, draftId, draftAccessToken, expiresAt, learnerPreviewItems, validations, warnings, ... }` with **zero** answer keys, explanations, rubrics, or OSCE checklists transmitted to the browser.
+- **Authoring / Self-Study Mode (`mode: 'authoring'`):** Returns complete draft items alongside an explicit `securityDisclosure` stating that authoring mode exposes answer keys and is not a secure examination workflow.
+- **Task Allowlist & Live Gating:** Checks `AI_ALLOWED_TASKS` for `assessment-{mcq,seq,osce}-generation`; non-`mock` `providerId` requires `ENABLE_LIVE_AI=true`, `AI_API_AUTH_TOKEN` Bearer auth, and `liveConcurrencyLimiter`.
+- **Integrity, PHI & Strict Schemas:** Rejects tampered sources (`400 SOURCE_INTEGRITY_ERROR`), potential PHI (`400 POTENTIAL_PHI_DETECTED`), and malformed live model responses (`502 INVALID_ASSESSMENT_PROPOSAL` with zero mock fallback).
+
+## 12. Server-Held Drafts (`POST /api/v1/assessment/drafts`, `POST /api/v1/assessment/drafts/:id/authorizations`)
+
+- **`POST /api/v1/assessment/drafts` (`201 Created`):** Privileged administration endpoint. Fails closed with `403 AUTHOR_AUTHORIZATION_NOT_CONFIGURED` when `ASSESSMENT_AUTHOR_TOKEN` is unset, and requires `X-Author-Token` (`403 AUTHOR_AUTHORIZATION_REQUIRED`). Accepts `{ title?, items, policy?, permittedWorkflow? }` (`permittedWorkflow` defaults to `'administered'`), validates and deep-clones items and immutable `AssessmentAdministrationPolicy` into `InMemoryAssessmentDraftStore`, and returns `{ draftId, permittedWorkflow, draftAccessToken, policy, expiresAt, learnerPreviewItems }` with zero answer keys, rubrics, or examiner scripts.
+- **`POST /api/v1/assessment/drafts/:id/authorizations` (`201 Created`):** Privileged endpoint requiring `ASSESSMENT_AUTHOR_TOKEN` via `X-Author-Token` (`403 AUTHOR_AUTHORIZATION_NOT_CONFIGURED` when unset). Prunes expired tokens, enforces bounded authorizations per draft (`429 DRAFT_AUTHORIZATION_LIMIT_EXCEEDED`), and issues an additional workflow-bound learner `draftAccessToken`.
+
+## 13. Server-Administered Attempts (`/api/v1/assessment/attempts*`)
+
+Maintains full `AssessmentItem` keys inside `InMemoryAssessmentAttemptStore` under `ASSESSMENT_MAX_ACTIVE_ATTEMPTS` (`429 ATTEMPT_CAPACITY_EXCEEDED`) and `ASSESSMENT_ATTEMPT_TTL_MS`:
+
+- **`POST /api/v1/assessment/attempts` (`201 Created`):** In `administered` mode (default), requires `{ mode: 'administered', draftId }` plus learner header `X-Draft-Token` bound to `permittedWorkflow: 'administered'`, rejects client-supplied `items` and learner-supplied policy overrides, atomically consumes single-use learner authorizations only on successful creation (`409 DRAFT_AUTHORIZATION_ALREADY_USED` on replay, `401 DRAFT_AUTHORIZATION_EXPIRED` on expiry, `403 DRAFT_WORKFLOW_MISMATCH` on cross-mode tokens), and returns `{ attemptId, draftId, mode, snapshot, learnerAccessToken, expiresAt }` (never disclosing an examiner token). Explicit `mode: 'practice'` allows unrestricted repetition using separate practice items or `permittedWorkflow: 'practice'` drafts, and strictly rejects `administered` draft tokens server-side with `403 DRAFT_WORKFLOW_MISMATCH`.
+- **`POST /api/v1/assessment/attempts/:id/submit` (`200 OK`):** Authenticated with `X-Attempt-Token` (or Bearer fallback). Records `AssessmentResponse[]`, auto-grades MCQs, leaves SEQ/OSCE items `pending-manual-grading`, and projects results via `projectAttemptResults` honoring `releaseCorrectnessOnSubmit` and `releaseExplanationsOnSubmit`.
+- **`POST /api/v1/assessment/attempts/:id/evaluate` (`200 OK`):** Authenticated strictly with `X-Examiner-Token` matching server-configured `ASSESSMENT_EXAMINER_TOKEN`. Fails closed with `403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED` when unset and rejects learner/invalid tokens with `403 EXAMINER_AUTHORIZATION_REQUIRED`. Rejects duplicate `itemId` entries in one request and requires `revision: { reason }` to overwrite existing evaluations.
+- **`GET /api/v1/assessment/attempts/:id/results` (`200 OK`):** Learner view requires `X-Attempt-Token` and rejects pre-submission/cancelled reads with `400 ATTEMPT_NOT_SUBMITTED`. Examiner view (`?view=examiner`) strictly requires `X-Examiner-Token` (`403 EXAMINER_AUTHORIZATION_NOT_CONFIGURED` when unset; `403 EXAMINER_AUTHORIZATION_REQUIRED` on learner/wrong token).
