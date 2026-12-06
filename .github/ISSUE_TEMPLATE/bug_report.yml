@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a reproducible software bug in MedForge AI.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy & Security Reminder:** Never include real patient information (PHI), API keys, or authentication tokens in this issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Clear, concise description of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands or UI steps to reproduce the issue.
+      placeholder: |
+        1. Run `npm ci`
+        2. Run `...`
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, and browser (if UI bug).
+      placeholder: "e.g., Windows 11 / Ubuntu 24.04, Node v22.x"
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety Confirmation
+      options:
+        - label: I confirm this report contains zero real patient information (PHI) and zero API secrets.
+          required: true

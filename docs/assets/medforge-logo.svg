@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 96" width="420" height="96" role="img" aria-label="MedForge AI Logo">
+  <defs>
+    <linearGradient id="mf-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+  </defs>
+  <rect width="420" height="96" rx="16" fill="#0b1120" />
+  <rect x="20" y="20" width="56" height="56" rx="14" fill="url(#mf-accent)" fill-opacity="0.16" stroke="url(#mf-accent)" stroke-width="2" />
+  <path d="M48 32v32M32 48h32" stroke="#34d399" stroke-width="4.5" stroke-linecap="round" />
+  <circle cx="48" cy="48" r="5" fill="#0b1120" stroke="#38bdf8" stroke-width="2.5" />
+  <text x="94" y="48" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="30" font-weight="700" letter-spacing="-0.5">MedForge</text>
+  <text x="242" y="48" fill="#34d399" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="30" font-weight="700">AI</text>
+  <text x="94" y="70" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12.5" font-weight="500">Open-Source Medical Education Framework • Apache-2.0</text>
+</svg>

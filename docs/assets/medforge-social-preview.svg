@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="MedForge AI Open-Source Social Preview">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090f1d" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="pill-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg-grad)" />
+  <rect x="48" y="48" width="1184" height="544" rx="28" fill="#111827" fill-opacity="0.7" stroke="#1e293b" stroke-width="2" />
+  <rect x="96" y="102" width="76" height="76" rx="18" fill="url(#pill-grad)" fill-opacity="0.16" stroke="url(#pill-grad)" stroke-width="2.5" />
+  <path d="M134 118v44M112 140h44" stroke="#34d399" stroke-width="5.5" stroke-linecap="round" />
+  <circle cx="134" cy="140" r="6.5" fill="#090f1d" stroke="#38bdf8" stroke-width="3" />
+  <text x="196" y="152" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="52" font-weight="800" letter-spacing="-1">MedForge</text>
+  <text x="456" y="152" fill="#34d399" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="52" font-weight="800">AI</text>
+  <rect x="546" y="116" width="186" height="36" rx="18" fill="#064e3b" stroke="#10b981" stroke-width="1.5" />
+  <text x="639" y="139" text-anchor="middle" fill="#a7f3d0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="700">v0.1.0-alpha.1</text>
+
+  <text x="96" y="236" fill="#e2e8f0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="30" font-weight="600">Open-source, offline-first, provider-independent</text>
+  <text x="96" y="278" fill="#e2e8f0" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="30" font-weight="600">medical education framework</text>
+
+  <g font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="600">
+    <rect x="96" y="330" width="255" height="96" rx="16" fill="#0f172a" stroke="#334155" />
+    <text x="120" y="368" fill="#34d399">Knowledge Engine</text>
+    <text x="120" y="398" fill="#94a3b8" font-size="15" font-weight="400">Source-grounded BM25 &amp; spans</text>
+
+    <rect x="375" y="330" width="255" height="96" rx="16" fill="#0f172a" stroke="#334155" />
+    <text x="399" y="368" fill="#38bdf8">Assessment Engine</text>
+    <text x="399" y="398" fill="#94a3b8" font-size="15" font-weight="400">MCQ / SEQ / OSCE &amp; key isolation</text>
+
+    <rect x="654" y="330" width="255" height="96" rx="16" fill="#0f172a" stroke="#334155" />
+    <text x="678" y="368" fill="#a78bfa">Adaptive Learning</text>
+    <text x="678" y="398" fill="#94a3b8" font-size="15" font-weight="400">Beta-Bernoulli mastery &amp; SM-2</text>
+
+    <rect x="933" y="330" width="255" height="96" rx="16" fill="#0f172a" stroke="#334155" />
+    <text x="957" y="368" fill="#fbbf24">Offline Evaluation</text>
+    <text x="957" y="398" fill="#94a3b8" font-size="15" font-weight="400">64 provisional cases • 0 API cost</text>
+  </g>
+
+  <rect x="96" y="468" width="1092" height="72" rx="14" fill="#1e293b" fill-opacity="0.7" stroke="#334155" />
+  <text x="124" y="500" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="600">Educational Software Prototype • Apache-2.0 License • TypeScript Monorepo (13 Workspaces)</text>
+  <text x="124" y="524" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="14">Not a medical device • Not clinically validated • Zero live AI credentials required for offline evaluation</text>
+</svg>

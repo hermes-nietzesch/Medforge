@@ -45,16 +45,22 @@ This roadmap distinguishes **completed work** from **planned future sprints**.
 - `@medforge/adaptive-server`: Server-only `InMemoryAdaptiveLearnerStore` with runtime boundary guards, SHA-256 hashed 192-bit `learnerAccessToken` (`timingSafeEqual`), server-resolved assessment evidence via `@medforge/assessment-server`, practice-only history import safeguards, and bounded capacity/TTL/deletion controls.
 - `@medforge/api` `/api/v1/adaptive/learners/*` routes and beginner onboarding / adaptive pathway dashboard in `@medforge/web`.
 
-## Sprint 5 — Medical Accuracy, Educational Quality & Reproducible Evaluation (`0.7.0-dev`, Current on `feat/medical-educational-validation`)
+## Sprint 5 — Medical Accuracy, Educational Quality & Reproducible Evaluation (`0.7.0-dev`, Merged to `main` at `15fd92c`)
 
-**Status:** Complete on branch `feat/medical-educational-validation` (awaiting independent technical review; zero external medical educator reviews or human pilot studies completed).
+**Status:** Complete and merged to `main` (`15fd92c`).
 
-- `@medforge/evaluation` & `packages/schemas/src/evaluation.ts`: Explicit 11-level validation taxonomy, 12-source candidate medical reference registry (zero copyrighted redistribution), 64-case multi-specialty reference dataset (`provisional-unverified`), automated claim & evidence attribution evaluation, MCQ/SEQ/OSCE structural & rubric quality checks, role-gated & content-version-bound human medical-review workflow, Heart Failure pathway sequencing & gap audit, 10-category offline adversarial hallucination/abstention suite, offline `MockAIProvider` comparison with live providers explicitly `not-run`, transparent numerator/denominator metrics, and deterministic JSON/Markdown/CSV reporting (`npm run evaluate`).
-- Real local browser E2E verification & honest internal maintainer usability walkthrough ([Usability Evaluation](./USABILITY_EVALUATION.md)) plus voluntary non-clinical [Pilot Testing Protocol](./PILOT_TESTING_PROTOCOL.md).
+- `@medforge/evaluation` & `packages/schemas/src/evaluation.ts`: Explicit 11-level validation taxonomy, 12-source candidate medical reference registry (zero copyrighted redistribution), 64-case multi-specialty reference dataset (`provisional-unverified`), automated claim & evidence attribution evaluation, MCQ/SEQ/OSCE structural & rubric quality checks, role-gated & comprehensive-fingerprint-bound human medical-review workflow, Heart Failure pathway sequencing & gap audit, 10-category offline adversarial hallucination/abstention suite, offline `MockAIProvider` comparison with live providers explicitly `not-run`, transparent numerator/denominator metrics, and deterministic JSON/Markdown/CSV reporting (`npm run evaluate`).
+- Real local browser E2E verification, Sprint 5 closeout usability fixes, and voluntary non-clinical [Pilot Testing Protocol](./PILOT_TESTING_PROTOCOL.md).
+
+## Sprint 6 — Open-Source Alpha Release Preparation (`v0.1.0-alpha.1`, Current on `feat/open-source-release`)
+
+**Status:** Release candidate ready on `feat/open-source-release` (awaiting independent final release review before tagging/publishing).
+
+- Polished open-source landing page (`README.md`), Apache-2.0 SVG branding & social preview, 8 genuine PII-free application screenshots, structured GitHub issue/PR templates (including Medical Content Correction), `SUPPORT.md`, `CONTRIBUTORS.md`, `THIRD_PARTY_NOTICES.md`, `RELEASE_NOTES.md`, `docs/INDEX.md`, `docs/GOOD_FIRST_ISSUES.md`, `docs/RELEASE_DEMONSTRATION.md`, `docs/RELEASE_EVALUATION_REPORT.md`, and draft `docs/ANTHROPIC_APPLICATION_EVIDENCE.md`.
 
 ---
 
-## Sprint 6+ — Persistent Storage, User Auth, External Educator Reviews & Voluntary Pilot (Planned)
+## Post-Alpha Roadmap (Planned — Not Yet Implemented)
 
 - Introduce persistent storage for study plans, ingested materials, question banks, and longitudinal learner assessment & adaptive histories.
 - Add full authenticated user sessions, distributed rate/attempt/learner stores, OCR for scanned PDFs, and faculty review workflows beyond prototype `clinicallyValidated: false`.

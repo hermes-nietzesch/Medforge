@@ -5,7 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 5: Medical Accuracy, Educational Quality & Reproducible Evaluation (`feat/medical-educational-validation`)
+## [Unreleased] — Sprint 6: Open-Source Release Preparation (`v0.1.0-alpha.1` RC on `feat/open-source-release`)
+
+### Added
+
+- Open-source visual identity & genuine application screenshots (`docs/assets/medforge-logo.svg`, `docs/assets/medforge-social-preview.svg`, 8 PII-free screenshots in `docs/assets/screenshots/`).
+- GitHub contribution & governance infrastructure (`.github/ISSUE_TEMPLATE/{bug_report,feature_request,documentation,medical_content_correction}.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `SUPPORT.md`, `CONTRIBUTORS.md`, `THIRD_PARTY_NOTICES.md`, `docs/GOOD_FIRST_ISSUES.md`, `docs/INDEX.md`).
+- Release evidence & demonstration documentation (`RELEASE_NOTES.md`, `docs/RELEASE_DEMONSTRATION.md`, `docs/RELEASE_EVALUATION_REPORT.md`, machine-readable `docs/reports/v0.1.0-alpha.1-evaluation-report.{json,csv,md}`, and draft `docs/ANTHROPIC_APPLICATION_EVIDENCE.md`).
+
+### Changed
+
+- Merged Sprint 5 (`feat/medical-educational-validation`, `b0560b4`) into `main` (`15fd92c`).
+- Rewrote `README.md` as a polished open-source landing page with genuine screenshots, 5-minute offline quickstart, accurate benchmark/evaluation summary, and prominent medical prototype limitations.
+- Updated `docs/DEVELOPER_QUICKSTART.md` with verified Linux/Windows platform notes and `docs/ROADMAP.md` with Sprint 5 merge and `v0.1.0-alpha.1` RC status.
+
+## [0.7.0-dev] — Sprint 5: Medical Accuracy, Educational Quality & Reproducible Evaluation (Merged to `main` at `15fd92c`)
 
 ### Added
 
