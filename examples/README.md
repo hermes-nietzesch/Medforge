@@ -19,7 +19,7 @@ npm run build:packages
 npm run examples
 ```
 
-This executes all thirty-five offline examples (Zero API keys required):
+This executes all forty-five offline examples (Zero API keys required):
 
 1. `examples/study-time-calculator.ts` — normalizes synthetic study topics and computes free study blocks via `@medforge/core`.
 2. `examples/assessment-scorer.ts` — validates synthetic MCQs and learner responses via `@medforge/schemas` and computes score breakdowns via `@medforge/core`.
@@ -55,7 +55,17 @@ This executes all thirty-five offline examples (Zero API keys required):
 32. `examples/adaptive-study-schedule.ts` — builds a realistic daily study plan respecting clinical postings, breaks, locked sessions, and overflow trade-offs.
 33. `examples/adaptive-reassessment.ts` — selects targeted reassessment items with metadata-only summaries (zero answer-key leakage).
 34. `examples/adaptive-history-replay.ts` — exports and deterministically replays append-only learning history with exact state reproduction.
-35. `examples/adaptive-benchmark.ts` — executes `runSyntheticAdaptiveBenchmark()` across all 12 synthetic learner profiles and adversarial checks.
+35. `examples/adaptive-benchmark.ts` — executes `runSyntheticAdaptiveBenchmark()` across all 33 synthetic learner profiles and adversarial checks.
+36. `examples/eval-load-validate-dataset.ts` — loads and validates all 64 reference medical evaluation cases across 6 specialties, 5 splits, and 8 task types via `@medforge/evaluation`.
+37. `examples/eval-source-registry-integrity.ts` — validates the 12-source candidate medical reference registry and non-redistribution policy.
+38. `examples/eval-reject-fabricated-evidence.ts` — verifies grounded evidence attribution and rejects fabricated source IDs, altered excerpts, and wrong page numbers.
+39. `examples/eval-assessment-structure.ts` — runs MCQ/SEQ/OSCE structural & heuristic quality checks (`establishesClinicalCompetency: false`).
+40. `examples/eval-educational-sequencing.ts` — verifies foundation-first routing, prerequisite deferral, study-plan feasibility, and Heart Failure pathway gap audit.
+41. `examples/eval-hallucination-fixtures.ts` — runs the 10-category offline adversarial hallucination and abstention suite.
+42. `examples/eval-mock-provider-comparison.ts` — compares `MockAIProvider` offline while marking live providers (`anthropic`, `openai`, `gemini`) explicitly `not-run` with zero billable calls.
+43. `examples/eval-generate-report.ts` — generates a reproducible offline `EvaluationReport` in JSON, Markdown, and CSV formats (`npm run evaluate`).
+44. `examples/eval-pending-human-review.ts` — creates a blank pending human medical-educator review template bound to a content-version fingerprint.
+45. `examples/eval-invalidate-review-on-change.ts` — demonstrates automatic review superseding when artifact content changes.
 
 ## Run Individual Examples
 

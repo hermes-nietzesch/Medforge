@@ -31,6 +31,7 @@ npm run typecheck
 npm test
 npm run build
 npm run examples
+npm run evaluate
 ```
 
 ## Engineering, Security & Boundary Rules
@@ -45,6 +46,7 @@ npm run examples
    - `@medforge/adaptive` stays pure, deterministic, offline, and browser-safe (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`).
    - `@medforge/adaptive-server` owns authenticated server-side learner state and trusted assessment evidence ingestion and may never be imported by `@medforge/web`.
    - `@medforge/providers` stays credential-free and may depend only on `@medforge/schemas`.
+   - `@medforge/evaluation` stays pure, offline, credential-free, and zero-billable-calls (`@medforge/schemas`, `@medforge/core`, `@medforge/knowledge`, `@medforge/assessment`, `@medforge/adaptive`, `@medforge/providers`) — never importing React, Hono, server stores, or live AI vendor SDKs.
    - Live vendor SDK adapters belong exclusively in `@medforge/providers-server` and may never be imported by `@medforge/web`.
 2. **Never expose secrets in client bundles or logs:**
    - Never add API keys, tokens, or credentials to tracked files, tests, or fixtures.

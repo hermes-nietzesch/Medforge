@@ -276,6 +276,37 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
     forbiddenRelativeSegments: ['packages/knowledge-server', 'apps/web', 'apps/api'],
   },
   {
+    dir: 'packages/evaluation',
+    allowedInternalDeps: [
+      '@medforge/schemas',
+      '@medforge/core',
+      '@medforge/knowledge',
+      '@medforge/assessment',
+      '@medforge/adaptive',
+      '@medforge/providers',
+    ],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/providers-server',
+      '@medforge/adaptive-server',
+      '@medforge/web',
+      '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
+      ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: [
+      'packages/providers-server',
+      'packages/knowledge-server',
+      'packages/assessment-server',
+      'packages/adaptive-server',
+      'apps/web',
+      'apps/api',
+    ],
+  },
+  {
     dir: 'apps/api',
     allowedInternalDeps: [
       '@medforge/schemas',
@@ -433,6 +464,16 @@ describe('Monorepo package boundary enforcement across all 10 workspaces', () =>
       'examples/assessment-performance-summary.ts',
       'examples/assessment-quality-benchmark.ts',
       'examples/assessment-mock-ai-proposal.ts',
+      'examples/eval-load-validate-dataset.ts',
+      'examples/eval-source-registry-integrity.ts',
+      'examples/eval-reject-fabricated-evidence.ts',
+      'examples/eval-assessment-structure.ts',
+      'examples/eval-educational-sequencing.ts',
+      'examples/eval-hallucination-fixtures.ts',
+      'examples/eval-mock-provider-comparison.ts',
+      'examples/eval-generate-report.ts',
+      'examples/eval-pending-human-review.ts',
+      'examples/eval-invalidate-review-on-change.ts',
     ];
 
     for (const relPath of exampleFiles) {

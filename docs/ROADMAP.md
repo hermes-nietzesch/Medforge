@@ -37,17 +37,24 @@ This roadmap distinguishes **completed work** from **planned future sprints**.
 - `@medforge/assessment-server`: Server-only `AIOrchestrator` task integration, PHI + prompt-injection defenses, server-controlled workflow-bound drafts (`InMemoryAssessmentDraftStore`), and `InMemoryAssessmentAttemptStore` enforcing bounded active capacity, TTL expiry, and learner vs examiner role isolation.
 - `@medforge/api` `/api/v1/assessment/*` routes and **Assessment Studio** inside `@medforge/web` AI Lab.
 
-## Sprint 4 — Adaptive Learning & Learner Intelligence Engine (`0.6.0-dev`, Current on `feat/adaptive-learning-engine`)
+## Sprint 4 — Adaptive Learning & Learner Intelligence Engine (`0.6.0-dev`, Merged to `main` at `c7c986a`)
 
-**Status:** Complete on branch `feat/adaptive-learning-engine` (awaiting independent technical review).
+**Status:** Complete and merged to `main` (`c7c986a`).
 
-- `@medforge/adaptive`: Pure deterministic Beta-Bernoulli mastery estimation with explicit uncertainty ($\sigma$) and repeated-item decay/capping, validated DAG prerequisite graphs with cycle detection and topological sorting, 8-category knowledge gap detection, bounded idempotent SM-2 spaced repetition, 6-component bounded learning prioritization, explainable recommendations, realistic daily study scheduling extending `@medforge/core`, metadata-only targeted reassessment selection, deterministic learning history replay, and a 12-case synthetic adaptive benchmark suite.
+- `@medforge/adaptive`: Pure deterministic Beta-Bernoulli mastery estimation with explicit uncertainty ($\sigma$) and repeated-item decay/capping, validated DAG prerequisite graphs with cycle detection and topological sorting, 8-category knowledge gap detection, bounded idempotent SM-2 spaced repetition, 6-component bounded learning prioritization, explainable recommendations, realistic daily study scheduling extending `@medforge/core`, metadata-only targeted reassessment selection, deterministic learning history replay, and a 33-case synthetic adaptive benchmark suite.
 - `@medforge/adaptive-server`: Server-only `InMemoryAdaptiveLearnerStore` with runtime boundary guards, SHA-256 hashed 192-bit `learnerAccessToken` (`timingSafeEqual`), server-resolved assessment evidence via `@medforge/assessment-server`, practice-only history import safeguards, and bounded capacity/TTL/deletion controls.
 - `@medforge/api` `/api/v1/adaptive/learners/*` routes and beginner onboarding / adaptive pathway dashboard in `@medforge/web`.
 
+## Sprint 5 — Medical Accuracy, Educational Quality & Reproducible Evaluation (`0.7.0-dev`, Current on `feat/medical-educational-validation`)
+
+**Status:** Complete on branch `feat/medical-educational-validation` (awaiting independent technical review; zero external medical educator reviews or human pilot studies completed).
+
+- `@medforge/evaluation` & `packages/schemas/src/evaluation.ts`: Explicit 11-level validation taxonomy, 12-source candidate medical reference registry (zero copyrighted redistribution), 64-case multi-specialty reference dataset (`provisional-unverified`), automated claim & evidence attribution evaluation, MCQ/SEQ/OSCE structural & rubric quality checks, role-gated & content-version-bound human medical-review workflow, Heart Failure pathway sequencing & gap audit, 10-category offline adversarial hallucination/abstention suite, offline `MockAIProvider` comparison with live providers explicitly `not-run`, transparent numerator/denominator metrics, and deterministic JSON/Markdown/CSV reporting (`npm run evaluate`).
+- Real local browser E2E verification & honest internal maintainer usability walkthrough ([Usability Evaluation](./USABILITY_EVALUATION.md)) plus voluntary non-clinical [Pilot Testing Protocol](./PILOT_TESTING_PROTOCOL.md).
+
 ---
 
-## Sprint 5+ — Persistent Storage, User Auth & Clinical Review Workflows (Planned)
+## Sprint 6+ — Persistent Storage, User Auth, External Educator Reviews & Voluntary Pilot (Planned)
 
 - Introduce persistent storage for study plans, ingested materials, question banks, and longitudinal learner assessment & adaptive histories.
 - Add full authenticated user sessions, distributed rate/attempt/learner stores, OCR for scanned PDFs, and faculty review workflows beyond prototype `clinicallyValidated: false`.

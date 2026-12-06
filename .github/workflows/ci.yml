@@ -50,6 +50,9 @@ jobs:
       - name: Execute offline developer examples
         run: npm run examples
 
+      - name: Run reproducible offline medical & educational evaluation suite
+        run: npm run evaluate
+
       - name: Verify live AI secrets and server-only SDKs do not enter web dist
         env:
           GEMINI_API_KEY: CI_SENTINEL_GEMINI_KEY

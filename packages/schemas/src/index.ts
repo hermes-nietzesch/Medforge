@@ -10,3 +10,4 @@ export * from './progress.js';
 export * from './provider.js';
 export * from './knowledge.js';
 export * from './adaptive.js';
+export * from './evaluation.js';
