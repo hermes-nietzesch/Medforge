@@ -8,3 +8,4 @@ export * from './study.js';
 export * from './assessment.js';
 export * from './progress.js';
 export * from './provider.js';
+export * from './knowledge.js';

@@ -5,7 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Sprint 1: Provider-Independent AI Integration (`feat/ai-provider-integration`)
+## [Unreleased] — Sprint 2: Source-Grounded Medical Knowledge Engine (`feat/medical-knowledge-engine`)
+
+### Added
+
+- `@medforge/knowledge`: Pure deterministic medical education knowledge engine (`sha256Hex`, conservative `normalizeEducationalText` with opt-in `repairPdfLineBreakHyphens`, globally unique document-scoped chunk IDs in `chunkSourceDocument`, shared `validateSourceIntegrity` / `assertSourceIntegrity`, `resolveSpanPageRange`, `buildEvidencePageFields`, `computeEvidenceCoverage`, `ingestTextDocument`, `verifyEvidenceReference`, `validateKnowledgeObject`, `extractConceptsDeterministically`, `buildDeterministicKnowledgeObject`, `createUnverifiedClaim`, offline lexical BM25 `retrieveChunks`, reproducible `runSyntheticRetrievalBenchmark`, and `deduplicateDocuments` / `deduplicateChunks` / `detectDuplicateConcepts`).
+- `@medforge/knowledge-server`: Server-only in-memory Plain Text, Markdown, and isolated `node:worker_threads` (`pdfWorker.mjs`) text-based PDF ingestion via `pdfjs-dist@6.5.438` (`Apache-2.0`) with magic-header inspection, V8 heap `resourceLimits`, hard `worker.terminate()` timeouts/cancellation, `ExtractionConcurrencyLimiter`, Unicode-aware scanned/mixed PDF detection (`OCR_REQUIRED`), `/ToUnicode` CMap support in `createSyntheticPdfBytes`, and strict task-specific `enrichKnowledgeWithOrchestrator` (never falling back to simulated output on malformed live responses).
+- Task-specific `knowledge-extraction` system prompt & strict `AIKnowledgeEnrichmentProposal` parsing (`parseTaskStructuredOutput`) across `OpenAIProvider`, `AnthropicProvider`, and `GeminiProvider`.
+- 15 shared Zod knowledge contracts in `packages/schemas/src/knowledge.ts` including `SourceDocument.extractedTextHash`, single/multi-page `EvidenceReference` invariants, `EvidenceCoverage`, truthful `allClaimsEvidenceVerified` / `sourceExtracted` rules, and `AIKnowledgeEnrichmentProposal`.
+- Stateless backend knowledge endpoints (`POST /api/v1/knowledge/ingest`, `/retrieve`, `/validate`, `/enrich`) with `SOURCE_INTEGRITY_ERROR` rejection, extraction concurrency limits, and local-dev vs authenticated production trust boundaries (`KNOWLEDGE_ENDPOINT_RESTRICTED`); interactive AI Lab integration in `@medforge/web` routing mock enrichment through `/api/v1/knowledge/enrich` with `evidenceCoverage`, cancel buttons, and stale-result guards.
+- Seven offline knowledge examples and synthetic educational fixture `examples/fixtures/acute-cholecystitis-note.md`.
+- Sprint 2 documentation (`docs/KNOWLEDGE_ENGINE.md`, `docs/DOCUMENT_INGESTION.md`, `docs/EVIDENCE_AND_PROVENANCE.md`, `docs/RETRIEVAL_BENCHMARKS.md`, `docs/decisions/0003-source-grounded-knowledge-engine.md`).
+
+### Changed
+
+- Merged Sprint 1 (`feat/ai-provider-integration`) into `main` (`781c6bc`).
+- Extended Vite bundler isolation, `boundaries.test.ts`, negative bundler tests, and CI bundle checks to forbid `@medforge/knowledge-server` and `pdfjs-dist` in `@medforge/web`, and updated root Node baseline to `>=22.13.0` (`0.4.0-dev`).
+
+## [0.3.0-dev] — Sprint 1: Provider-Independent AI Integration (Merged to `main` at `781c6bc`)
 
 ### Added
 

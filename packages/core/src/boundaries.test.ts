@@ -17,6 +17,7 @@ interface WorkspaceRule {
 }
 
 const LIVE_AI_VENDOR_SDKS = ['@google/genai', '@anthropic-ai/sdk', 'openai'];
+const SERVER_ONLY_PARSERS = ['pdfjs-dist', '@medforge/knowledge-server'];
 
 const WORKSPACE_RULES: WorkspaceRule[] = [
   {
@@ -28,14 +29,18 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       'hono',
       '@hono/node-server',
       '@medforge/core',
+      '@medforge/knowledge',
       '@medforge/providers',
       '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
       ...LIVE_AI_VENDOR_SDKS,
     ],
     forbiddenRelativeSegments: [
       'packages/core',
+      'packages/knowledge',
+      'packages/knowledge-server',
       'packages/providers',
       'packages/providers-server',
       'apps/web',
@@ -50,18 +55,55 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       'react-dom',
       'hono',
       '@hono/node-server',
+      '@medforge/knowledge',
       '@medforge/providers',
       '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
       ...LIVE_AI_VENDOR_SDKS,
     ],
     forbiddenRelativeSegments: [
+      'packages/knowledge',
+      'packages/knowledge-server',
       'packages/providers',
       'packages/providers-server',
       'apps/web',
       'apps/api',
     ],
+  },
+  {
+    dir: 'packages/knowledge',
+    allowedInternalDeps: ['@medforge/schemas', '@medforge/core'],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/providers-server',
+      '@medforge/web',
+      '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
+      ...LIVE_AI_VENDOR_SDKS,
+    ],
+    forbiddenRelativeSegments: [
+      'packages/knowledge-server',
+      'packages/providers-server',
+      'apps/web',
+      'apps/api',
+    ],
+  },
+  {
+    dir: 'packages/knowledge-server',
+    allowedInternalDeps: [
+      '@medforge/schemas',
+      '@medforge/core',
+      '@medforge/knowledge',
+      '@medforge/providers',
+      '@medforge/providers-server',
+    ],
+    forbiddenSpecifiers: ['react', 'react-dom', 'hono', '@hono/node-server', '@medforge/web', '@medforge/api'],
+    forbiddenRelativeSegments: ['apps/web', 'apps/api'],
   },
   {
     dir: 'packages/providers',
@@ -74,21 +116,37 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@medforge/providers-server',
       '@medforge/web',
       '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
       ...LIVE_AI_VENDOR_SDKS,
     ],
-    forbiddenRelativeSegments: ['packages/providers-server', 'apps/web', 'apps/api'],
+    forbiddenRelativeSegments: [
+      'packages/knowledge-server',
+      'packages/providers-server',
+      'apps/web',
+      'apps/api',
+    ],
   },
   {
     dir: 'packages/providers-server',
     allowedInternalDeps: ['@medforge/schemas', '@medforge/core', '@medforge/providers'],
-    forbiddenSpecifiers: ['react', 'react-dom', 'hono', '@hono/node-server', '@medforge/web', '@medforge/api'],
-    forbiddenRelativeSegments: ['apps/web', 'apps/api'],
+    forbiddenSpecifiers: [
+      'react',
+      'react-dom',
+      'hono',
+      '@hono/node-server',
+      '@medforge/web',
+      '@medforge/api',
+      ...SERVER_ONLY_PARSERS,
+    ],
+    forbiddenRelativeSegments: ['packages/knowledge-server', 'apps/web', 'apps/api'],
   },
   {
     dir: 'apps/api',
     allowedInternalDeps: [
       '@medforge/schemas',
       '@medforge/core',
+      '@medforge/knowledge',
+      '@medforge/knowledge-server',
       '@medforge/providers',
       '@medforge/providers-server',
     ],
@@ -104,9 +162,14 @@ const WORKSPACE_RULES: WorkspaceRule[] = [
       '@medforge/providers-server',
       'hono',
       '@hono/node-server',
+      ...SERVER_ONLY_PARSERS,
       ...LIVE_AI_VENDOR_SDKS,
     ],
-    forbiddenRelativeSegments: ['packages/providers-server', 'apps/api'],
+    forbiddenRelativeSegments: [
+      'packages/providers-server',
+      'packages/knowledge-server',
+      'apps/api',
+    ],
   },
 ];
 
@@ -118,7 +181,9 @@ function collectSourceFiles(dir: string): string[] {
       if (entry.name === 'dist' || entry.name === 'node_modules') continue;
       results.push(...collectSourceFiles(fullPath));
     } else if (
-      (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) &&
+      (entry.name.endsWith('.ts') ||
+        entry.name.endsWith('.tsx') ||
+        entry.name.endsWith('.mjs')) &&
       !entry.name.endsWith('.test.ts') &&
       !entry.name.endsWith('.test.tsx')
     ) {
@@ -209,6 +274,13 @@ describe('Monorepo package boundary enforcement across all 6 workspaces', () => 
       'examples/provider-registry-selection.ts',
       'examples/provider-errors-and-cancellation.ts',
       'examples/provider-live-server-execution.ts',
+      'examples/knowledge-markdown-ingestion.ts',
+      'examples/knowledge-pdf-ingestion.ts',
+      'examples/knowledge-normalize-and-chunk.ts',
+      'examples/knowledge-bm25-retrieval.ts',
+      'examples/knowledge-object-validation.ts',
+      'examples/knowledge-fabricated-evidence-check.ts',
+      'examples/knowledge-mock-enrichment.ts',
     ];
 
     for (const relPath of exampleFiles) {

@@ -33,6 +33,7 @@ const ALL_TASKS: readonly AIProviderTask[] = [
   'note-summary',
   'mcq-generation',
   'mentor-guidance',
+  'knowledge-extraction',
 ];
 
 /**

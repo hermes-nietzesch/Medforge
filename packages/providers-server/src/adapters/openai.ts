@@ -24,7 +24,7 @@ import {normalizeProviderSdkError} from '../errorMapping.js';
 import {
   buildEducationalSystemInstruction,
   buildEducationalUserPrompt,
-  parseStructuredEducationalOutput,
+  parseTaskStructuredOutput,
 } from '../prompts.js';
 import {assertServerRuntime} from '../runtimeGuard.js';
 
@@ -99,7 +99,13 @@ export class OpenAIProvider implements AIProvider {
   };
 
   readonly capabilities: ProviderCapabilities = {
-    supportedTasks: ['study-plan', 'note-summary', 'mcq-generation', 'mentor-guidance'],
+    supportedTasks: [
+      'study-plan',
+      'note-summary',
+      'mcq-generation',
+      'mentor-guidance',
+      'knowledge-extraction',
+    ],
     supportsStreaming: false,
     supportsCancellation: true,
     requiresCredentials: true,
@@ -184,8 +190,9 @@ export class OpenAIProvider implements AIProvider {
       throw normalizeProviderSdkError(this.identity.id, err);
     }
 
-    const structuredContent = parseStructuredEducationalOutput(
+    const parsedOutput = parseTaskStructuredOutput(
       this.identity.id,
+      req.task,
       rawResponse.output_text ?? '',
     );
 
@@ -203,8 +210,9 @@ export class OpenAIProvider implements AIProvider {
       modelId: this.model,
       executionMode: 'live',
       simulated: false,
-      outputText: structuredContent.summary,
-      structuredContent,
+      outputText: parsedOutput.structuredContent.summary,
+      structuredContent: parsedOutput.structuredContent,
+      ...(parsedOutput.structuredPayload ? {structuredPayload: parsedOutput.structuredPayload} : {}),
       usage,
       durationMs: Math.max(0, Date.now() - startedAt),
       validationStatus: 'schema-valid',

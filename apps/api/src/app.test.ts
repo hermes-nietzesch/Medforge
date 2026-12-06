@@ -4,7 +4,14 @@
  */
 
 import {randomBytes} from 'node:crypto';
-import {AIProviderResponseSchema, StructuredErrorSchema} from '@medforge/schemas';
+import {createSyntheticPdfBytes} from '@medforge/knowledge-server';
+import {
+  AIProviderResponseSchema,
+  KnowledgeEnrichmentOutputSchema,
+  KnowledgeValidationResultSchema,
+  RetrievalResultSchema,
+  StructuredErrorSchema,
+} from '@medforge/schemas';
 import {describe, expect, it, vi} from 'vitest';
 import {createApp, InMemoryRateLimiter, loadServerConfig} from './index.js';
 
@@ -747,5 +754,419 @@ describe('@medforge/api integration tests', () => {
       logSpy.mockRestore();
       errSpy.mockRestore();
     }
+  });
+
+  it('ingests Markdown and synthetic PDFs, retrieves BM25 chunks, validates vs rejects fabricated evidence, and enforces knowledge limits', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const app = createApp(
+        loadServerConfig({
+          NODE_ENV: 'test',
+          AI_MAX_KNOWLEDGE_BODY_BYTES: '65536',
+          AI_RATE_LIMIT_MAX_REQUESTS: '30',
+          AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '60',
+        }),
+      );
+
+      // 1. Ingest Markdown cleanly
+      const mdRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'cholecystitis.md',
+          mimeType: 'text/markdown',
+          specialty: 'Surgery',
+          contentText:
+            '# Acute Cholecystitis\nUNIQUE_SECRET_DOC_MARKER Murphy sign presents with right upper quadrant pain.',
+        }),
+      });
+      expect(mdRes.status).toBe(200);
+      const mdJson = (await mdRes.json()) as {
+        ingestion: {status: string; document: {id: string}; chunks: Array<{id: string}>};
+        knowledgeObject: {claims: Array<{evidenceReferences: Array<{excerpt: string}>}>};
+        validation: {valid: boolean; medicallyValidated: boolean};
+      };
+      expect(mdJson.ingestion.status).toBe('ok');
+      expect(mdJson.validation.valid).toBe(true);
+      expect(mdJson.validation.medicallyValidated).toBe(false);
+
+      // 2. Ingest base64 synthetic PDF cleanly
+      const pdfBytes = createSyntheticPdfBytes([
+        'Page one: Gallbladder ultrasound shows wall thickening.',
+        'Page two: Cystic duct obstruction triggers biliary inflammation.',
+      ]);
+      const pdfRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'biliary.pdf',
+          mimeType: 'application/pdf',
+          specialty: 'Surgery',
+          contentBase64: Buffer.from(pdfBytes).toString('base64'),
+          chunkOptions: {maxChunkChars: 100, overlapChars: 0},
+        }),
+      });
+      expect(pdfRes.status).toBe(200);
+      const pdfJson = (await pdfRes.json()) as {
+        ingestion: {document: {metadata: {pageCount: number}}; chunks: Array<{pageStart: number}>};
+      };
+      expect(pdfJson.ingestion.document.metadata.pageCount).toBe(2);
+      expect(pdfJson.ingestion.chunks.length).toBeGreaterThanOrEqual(2);
+
+      // 3. Reject OCR_REQUIRED scanned PDF and encrypted PDF with 422 structured results
+      const ocrBytes = createSyntheticPdfBytes(['ignored'], {imageOnly: true});
+      const ocrRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'scanned.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: Buffer.from(ocrBytes).toString('base64'),
+        }),
+      });
+      expect(ocrRes.status).toBe(422);
+      const ocrJson = (await ocrRes.json()) as {ingestion: {status: string; code: string}};
+      expect(ocrJson.ingestion.status).toBe('ocr_required');
+      expect(ocrJson.ingestion.code).toBe('OCR_REQUIRED');
+
+      // 4. Reject oversized payload (413) & bad Content-Type (415)
+      const wrongTypeRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain'},
+        body: 'raw text',
+      });
+      expect(wrongTypeRes.status).toBe(415);
+
+      const bigRes = await app.request('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          fileName: 'huge.md',
+          contentText: 'X'.repeat(70000),
+        }),
+      });
+      expect(bigRes.status).toBe(413);
+
+      // 5. Retrieve via BM25
+      const doc = (mdJson.ingestion as {document: unknown}).document;
+      const chunks = (mdJson.ingestion as {chunks: unknown[]}).chunks;
+      const retrieveRes = await app.request('/api/v1/knowledge/retrieve', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          documents: [doc],
+          chunks,
+          query: 'Murphy sign quadrant',
+          limit: 3,
+        }),
+      });
+      expect(retrieveRes.status).toBe(200);
+      const retrieval = RetrievalResultSchema.parse(await retrieveRes.json());
+      expect(retrieval.returnedCount).toBe(1);
+
+      // 6. Validate detects fabricated excerpt cleanly
+      const ko = mdJson.knowledgeObject as {
+        claims: Array<Record<string, unknown> & {evidenceReferences: Array<Record<string, unknown>>}>;
+      };
+      const tamperedKo = {
+        ...ko,
+        claims: [
+          {
+            ...ko.claims[0],
+            evidenceReferences: [
+              {
+                ...ko.claims[0].evidenceReferences[0],
+                excerpt: 'FABRICATED_NONEXISTENT_EXCERPT',
+              },
+            ],
+          },
+        ],
+      };
+      const valRes = await app.request('/api/v1/knowledge/validate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          knowledgeObject: tamperedKo,
+          documents: [doc],
+          chunks,
+        }),
+      });
+      expect(valRes.status).toBe(200);
+      const valReport = KnowledgeValidationResultSchema.parse(await valRes.json());
+      expect(valReport.valid).toBe(false);
+      expect(valReport.evidenceVerified).toBe(false);
+      expect(valReport.findings.some((f) => f.code === 'EXCERPT_MISMATCH')).toBe(true);
+
+      const logOutput = [...logSpy.mock.calls.flat(), ...errSpy.mock.calls.flat()].join(' ');
+      expect(logOutput).not.toContain('UNIQUE_SECRET_DOC_MARKER');
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('supports POST /api/v1/knowledge/enrich (mock & mocked live), enforces source integrity, concurrency limits, and production trust boundary', async () => {
+    const authToken = createEphemeralTestToken();
+    const providerKey = createEphemeralTestToken();
+
+    const baseApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        ENABLE_LIVE_AI: 'true',
+        AI_API_AUTH_TOKEN: authToken,
+        OPENAI_API_KEY: providerKey,
+        OPENAI_MODEL: 'gpt-4.1-mini',
+        AI_RATE_LIMIT_MAX_REQUESTS: '30',
+        AI_GLOBAL_RATE_LIMIT_MAX_REQUESTS: '60',
+      }),
+      {
+        injectedClients: {
+          openai: {
+            responses: {
+              create: vi.fn().mockImplementation(async (params) => {
+                if (params.input.includes('TRIGGER_MALFORMED_PROPOSAL')) {
+                  return {
+                    output_text: JSON.stringify({
+                      summary: 'Wrong generic object',
+                      keyPoints: ['Nope'],
+                      studyQuestions: [],
+                      cautions: [],
+                    }),
+                  };
+                }
+                const ingestedMatch = /chunkId=([^\s]+)/.exec(params.input);
+                const docMatch = /documentId=([^\s]+)/.exec(params.input);
+                const spanMatch = /span=(\d+)\.\.(\d+)/.exec(params.input);
+                const excerpt = 'Murphy sign indicates focal RUQ tenderness.';
+                return {
+                  output_text: JSON.stringify({
+                    summary: 'Mocked live cholecystitis enrichment.',
+                    studyObjectives: ['Verify Murphy sign against source document.'],
+                    concepts: [
+                      {
+                        canonicalName: 'Clinical Presentation',
+                        category: 'clinical-presentation',
+                        aliases: [],
+                      },
+                    ],
+                    claims: [
+                      {
+                        conceptName: 'Clinical Presentation',
+                        category: 'clinical-presentation',
+                        claimText: 'Murphy sign causes RUQ tenderness.',
+                        proposedEvidence:
+                          docMatch && ingestedMatch && spanMatch
+                            ? [
+                                {
+                                  documentId: docMatch[1],
+                                  chunkId: ingestedMatch[1],
+                                  pageNumber: 1,
+                                  pageStart: 1,
+                                  pageEnd: 1,
+                                  span: {
+                                    startOffset: Number(spanMatch[1]) + params.input.split(excerpt)[0].endsWith('## Clinical Presentation\n') ? 24 : 0,
+                                    endOffset: Number(spanMatch[2]),
+                                    coordinateSystem: 'utf16-document-normalized',
+                                  },
+                                  excerpt,
+                                },
+                              ]
+                            : [],
+                      },
+                    ],
+                    cautions: ['Educational only.'],
+                  }),
+                };
+              }),
+            },
+          },
+        },
+      },
+    );
+
+    const ingestRes = await baseApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'murphy.md',
+        specialty: 'Surgery',
+        contentText: 'Murphy sign indicates focal RUQ tenderness.',
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+    const {ingestion} = (await ingestRes.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+
+    // 1. Mock knowledge enrichment endpoint succeeds cleanly without auth
+    const mockEnrichRes = await baseApp.request('/api/v1/knowledge/enrich', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        providerId: 'mock',
+      }),
+    });
+    expect(mockEnrichRes.status).toBe(200);
+    const mockEnriched = KnowledgeEnrichmentOutputSchema.parse(await mockEnrichRes.json());
+    expect(mockEnriched.executionMode).toBe('mock');
+    expect(mockEnriched.simulated).toBe(true);
+    expect(mockEnriched.knowledgeObject.provenance.sourceExtracted).toBe(false);
+    expect(mockEnriched.validation.allClaimsEvidenceVerified).toBe(true);
+
+    // 2. Live knowledge enrichment rejects missing auth (401)
+    const unauthEnrich = await baseApp.request('/api/v1/knowledge/enrich', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        providerId: 'openai',
+      }),
+    });
+    expect(unauthEnrich.status).toBe(401);
+
+    // 3. Authenticated live knowledge enrichment succeeds with verified citation
+    const liveEnrichRes = await baseApp.request('/api/v1/knowledge/enrich', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: ingestion.chunks,
+        providerId: 'openai',
+      }),
+    });
+    expect(liveEnrichRes.status).toBe(200);
+    const liveEnriched = KnowledgeEnrichmentOutputSchema.parse(await liveEnrichRes.json());
+    expect(liveEnriched.executionMode).toBe('live');
+    expect(liveEnriched.simulated).toBe(false);
+    expect(liveEnriched.knowledgeObject.provenance.aiGenerated).toBe(true);
+    expect(liveEnriched.knowledgeObject.provenance.sourceExtracted).toBe(false);
+
+    // 4. Malformed live proposal fails loudly with 502 INVALID_KNOWLEDGE_PROPOSAL
+    const malformedIngest = await baseApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        fileName: 'malformed.md',
+        contentText: 'TRIGGER_MALFORMED_PROPOSAL note text.',
+      }),
+    });
+    const malformedPayload = (await malformedIngest.json()) as {
+      ingestion: {document: Record<string, unknown>; chunks: Array<Record<string, unknown>>};
+    };
+    const badLiveEnrich = await baseApp.request('/api/v1/knowledge/enrich', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        document: malformedPayload.ingestion.document,
+        chunks: malformedPayload.ingestion.chunks,
+        providerId: 'openai',
+      }),
+    });
+    expect(badLiveEnrich.status).toBe(502);
+    const badLiveBody = (await badLiveEnrich.json()) as {error: {code: string}};
+    expect(badLiveBody.error.code).toBe('INVALID_KNOWLEDGE_PROPOSAL');
+
+    // 5. Tampered chunks fail SOURCE_INTEGRITY_ERROR in /retrieve and /enrich
+    const tamperedChunk = {...ingestion.chunks[0], text: 'Altered diagnostic fact.'};
+    const tamperedRetrieve = await baseApp.request('/api/v1/knowledge/retrieve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        documents: [ingestion.document],
+        chunks: [tamperedChunk],
+        query: 'Murphy',
+      }),
+    });
+    expect(tamperedRetrieve.status).toBe(400);
+    expect(((await tamperedRetrieve.json()) as {error: {code: string}}).error.code).toBe(
+      'SOURCE_INTEGRITY_ERROR',
+    );
+
+    const tamperedEnrich = await baseApp.request('/api/v1/knowledge/enrich', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        document: ingestion.document,
+        chunks: [tamperedChunk],
+        providerId: 'mock',
+      }),
+    });
+    expect(tamperedEnrich.status).toBe(400);
+    expect(((await tamperedEnrich.json()) as {error: {code: string}}).error.code).toBe(
+      'SOURCE_INTEGRITY_ERROR',
+    );
+
+    // 6. Production trust boundary restricts knowledge endpoints without Bearer auth
+    const prodApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'production',
+        AI_API_AUTH_TOKEN: authToken,
+      }),
+    );
+    const blockedProd = await prodApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({contentText: 'Blocked unauthenticated ingestion.'}),
+    });
+    expect(blockedProd.status).toBe(403);
+    expect(((await blockedProd.json()) as {error: {code: string}}).error.code).toBe(
+      'KNOWLEDGE_ENDPOINT_RESTRICTED',
+    );
+
+    const allowedProd = await prodApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({contentText: 'Authenticated educational ingestion note.'}),
+    });
+    expect(allowedProd.status).toBe(200);
+
+    // 7. Enforces extraction concurrency limit (429 EXTRACTION_CONCURRENCY_LIMIT_EXCEEDED)
+    const concIngestApp = createApp(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        KNOWLEDGE_MAX_CONCURRENT_EXTRACTIONS: '1',
+        AI_RATE_LIMIT_MAX_REQUESTS: '20',
+      }),
+    );
+    const fivePagePdf = createSyntheticPdfBytes(
+      Array.from({length: 5}, (_, idx) => `Page ${idx + 1}: Cholecystitis educational outline.`),
+    );
+    const pdfPayload = JSON.stringify({
+      fileName: 'concurrent.pdf',
+      mimeType: 'application/pdf',
+      contentBase64: Buffer.from(fivePagePdf).toString('base64'),
+    });
+    const firstIngestPromise = concIngestApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: pdfPayload,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    const secondIngestRes = await concIngestApp.request('/api/v1/knowledge/ingest', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({contentText: 'Overlapping ingestion request.'}),
+    });
+    expect(secondIngestRes.status).toBe(429);
+    expect(secondIngestRes.headers.get('retry-after')).toBe('1');
+    const secondIngestBody = (await secondIngestRes.json()) as {ingestion: {code: string}};
+    expect(secondIngestBody.ingestion.code).toBe('EXTRACTION_CONCURRENCY_LIMIT_EXCEEDED');
+
+    const firstIngestDone = await firstIngestPromise;
+    expect(firstIngestDone.status).toBe(200);
   });
 });

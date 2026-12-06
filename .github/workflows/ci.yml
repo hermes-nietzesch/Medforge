@@ -64,9 +64,11 @@ jobs:
             "CI_SENTINEL_ANTHROPIC_KEY" \
             "CI_SENTINEL_OPENAI_KEY" \
             "@medforge/providers-server" \
+            "@medforge/knowledge-server" \
             "@anthropic-ai/sdk" \
             "@google/genai" \
             "GoogleGenAI" \
+            "pdfjs-dist" \
             "ANTHROPIC_API_KEY" \
             "OPENAI_API_KEY"; do
             if grep -R "$pattern" apps/web/dist/; then

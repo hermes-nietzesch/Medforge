@@ -10,20 +10,24 @@ import {defineConfig, Plugin} from 'vite';
 
 const FORBIDDEN_SERVER_SPECIFIERS = [
   '@medforge/providers-server',
+  '@medforge/knowledge-server',
   '@medforge/api',
   '@anthropic-ai/sdk',
   '@google/genai',
   'openai',
+  'pdfjs-dist',
   'hono',
   '@hono/node-server',
 ];
 
 const FORBIDDEN_PATH_SEGMENTS = [
   '/packages/providers-server',
+  '/packages/knowledge-server',
   '/apps/api',
   '/node_modules/@anthropic-ai/sdk',
   '/node_modules/@google/genai',
   '/node_modules/openai',
+  '/node_modules/pdfjs-dist',
   '/node_modules/hono',
   '/node_modules/@hono/node-server',
 ];

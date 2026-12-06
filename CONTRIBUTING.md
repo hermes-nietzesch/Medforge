@@ -8,7 +8,7 @@ All contributors and maintainers are expected to follow the [Code of Conduct](CO
 
 ## Development Setup
 
-1. Ensure you are running **Node.js `>=22.12.0`** (Node 22 LTS recommended).
+1. Ensure you are running **Node.js `>=22.13.0`** (Node 22 LTS recommended).
 2. Clone the repository and install workspace dependencies:
 
    ```bash
@@ -38,6 +38,8 @@ npm run examples
 1. **Respect package dependency boundaries ([docs/PACKAGE_BOUNDARIES.md](docs/PACKAGE_BOUNDARIES.md)):**
    - `@medforge/schemas` has no internal `@medforge/*` dependencies.
    - `@medforge/core` may depend only on `@medforge/schemas`—never React, DOM APIs, Hono, HTTP servers, or AI vendor SDKs.
+   - `@medforge/knowledge` stays credential-free and pure TypeScript, depending only on `@medforge/schemas` and `@medforge/core`.
+   - `@medforge/knowledge-server` owns `pdfjs-dist` binary PDF parsing and optional AI enrichment via `AIOrchestrator` and may never be imported by `@medforge/web`.
    - `@medforge/providers` stays credential-free and may depend only on `@medforge/schemas`.
    - Live vendor SDK adapters belong exclusively in `@medforge/providers-server` and may never be imported by `@medforge/web`.
 2. **Never expose secrets in client bundles or logs:**

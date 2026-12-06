@@ -10,16 +10,31 @@ import {
   AssessmentOptionSchema,
   AssessmentQuestionSchema,
   DEFAULT_EDUCATIONAL_DISCLAIMER,
+  DocumentChunkSchema,
+  DocumentMetadataSchema,
+  EvidenceCoverageSchema,
+  EvidenceReferenceSchema,
+  ExtractedPageSchema,
+  IngestionResultSchema,
+  KnowledgeClaimSchema,
+  KnowledgeCollectionSchema,
+  KnowledgeObjectSchema,
+  KnowledgeValidationResultSchema,
   LearnerResponseSchema,
   LearningMaterialSchema,
   LearningObjectiveSchema,
+  MedicalConceptSchema,
   ProvidersListResponseSchema,
+  RetrievalQuerySchema,
+  RetrievalResultSchema,
+  SourceDocumentSchema,
   SourceReferenceSchema,
   SpecialtyProgressSchema,
   StructuredErrorSchema,
   StudyPlanSchema,
   StudySessionSchema,
   StudyTopicSchema,
+  TextSpanSchema,
   TopicIdSchema,
 } from './index.js';
 
@@ -517,6 +532,393 @@ describe('@medforge/schemas', () => {
         metadata: syntheticMetadata,
       });
       expect(overlapping.success).toBe(false);
+    });
+  });
+
+  describe('Sprint 2 knowledge engine contracts and invariants', () => {
+    const sampleHash = 'a'.repeat(64);
+    const sampleChunkHash = 'b'.repeat(64);
+
+    it('validates all 14 knowledge schemas cleanly', () => {
+      const metadata = DocumentMetadataSchema.parse({
+        title: 'Acute Cholecystitis Study Outline',
+        sourceType: 'markdown',
+        mimeType: 'text/markdown',
+        fileName: 'cholecystitis.md',
+        byteLength: 256,
+        pageCount: 1,
+        specialty: 'Surgery',
+        ingestedAt: '2026-12-05T22:50:00.000Z',
+        extractionMethod: 'markdown',
+      });
+
+      const page = ExtractedPageSchema.parse({
+        pageNumber: 1,
+        rawText: 'Murphy sign indicates focal RUQ tenderness on inspiration.',
+        normalizedText: 'Murphy sign indicates focal RUQ tenderness on inspiration.',
+        startOffset: 0,
+        endOffset: 58,
+        coordinateSystem: 'utf16-document-normalized',
+      });
+
+      const span = TextSpanSchema.parse({
+        startOffset: 0,
+        endOffset: 58,
+        coordinateSystem: 'utf16-document-normalized',
+      });
+
+      const doc = SourceDocumentSchema.parse({
+        id: 'doc-1',
+        contentHash: sampleHash,
+        extractedTextHash: sampleChunkHash,
+        metadata,
+        rawText: page.rawText,
+        normalizedText: page.normalizedText,
+        pages: [page],
+        extractionWarnings: [],
+        educationalMetadata: syntheticMetadata,
+      });
+
+      const chunk = DocumentChunkSchema.parse({
+        id: 'chunk-1',
+        documentId: doc.id,
+        documentHash: doc.contentHash,
+        chunkHash: sampleChunkHash,
+        chunkIndex: 0,
+        text: page.normalizedText,
+        span,
+        pageStart: 1,
+        pageEnd: 1,
+        tokenCount: 8,
+        specialty: 'Surgery',
+      });
+
+      const evidenceRef = EvidenceReferenceSchema.parse({
+        documentId: doc.id,
+        documentHash: doc.contentHash,
+        chunkId: chunk.id,
+        pageNumber: 1,
+        pageStart: 1,
+        pageEnd: 1,
+        span,
+        excerpt: page.normalizedText,
+      });
+
+      const concept = MedicalConceptSchema.parse({
+        id: 'concept-murphy-sign',
+        canonicalName: 'Murphy Sign',
+        normalizedKey: 'murphy sign',
+        aliases: [],
+        category: 'clinical-presentation',
+        sourceDocumentIds: [doc.id],
+        evidenceReferences: [evidenceRef],
+        contentOrigin: 'source-extracted',
+      });
+
+      const claim = KnowledgeClaimSchema.parse({
+        id: 'claim-1',
+        conceptId: concept.id,
+        category: 'clinical-presentation',
+        claimText: 'Murphy sign indicates focal RUQ tenderness on inspiration.',
+        contentOrigin: 'source-extracted',
+        evidenceReferences: [evidenceRef],
+        evidenceVerificationStatus: 'verified-excerpt',
+        schemaValid: true,
+        medicallyReviewed: false,
+        clinicallyValidated: false,
+        disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+      });
+
+      const coverage = EvidenceCoverageSchema.parse({
+        totalClaims: 1,
+        verifiedExcerptClaims: 1,
+        unsupportedClaims: 0,
+        mismatchedClaims: 0,
+        missingSourceClaims: 0,
+        coveragePercent: 100,
+        allClaimsEvidenceVerified: true,
+        coverageStatus: 'complete',
+      });
+
+      const ko = KnowledgeObjectSchema.parse({
+        id: 'ko-1',
+        title: 'Acute Cholecystitis Study Object',
+        specialty: 'Surgery',
+        category: 'clinical-presentation',
+        summary: 'Source-grounded educational summary.',
+        concepts: [concept],
+        claims: [claim],
+        sourceDocumentIds: [doc.id],
+        contentOrigin: 'deterministic-derived',
+        validationStatus: 'schema-valid',
+        provenance: {
+          schemaValid: true,
+          sourceExtracted: true,
+          deterministicallyDerived: true,
+          aiGenerated: false,
+          allClaimsEvidenceVerified: true,
+          hasVerifiedExcerpts: true,
+          evidenceCoverage: coverage,
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+        },
+        metadata: syntheticMetadata,
+      });
+
+      const collection = KnowledgeCollectionSchema.parse({
+        id: 'coll-1',
+        name: 'Surgery Study Collection',
+        documents: [doc],
+        chunks: [chunk],
+        knowledgeObjects: [ko],
+        metadata: syntheticMetadata,
+      });
+      expect(collection.knowledgeObjects).toHaveLength(1);
+
+      const query = RetrievalQuerySchema.parse({
+        query: 'Murphy sign RUQ',
+        limit: 5,
+      });
+      expect(query.limit).toBe(5);
+
+      const retrieval = RetrievalResultSchema.parse({
+        query: query.query,
+        rankingMethod: 'bm25-lexical',
+        totalCandidateChunks: 1,
+        returnedCount: 1,
+        matches: [
+          {
+            rank: 1,
+            chunk,
+            documentTitle: metadata.title,
+            score: 1.42,
+            matchedTerms: ['murphy', 'sign', 'ruq'],
+            evidenceReference: evidenceRef,
+          },
+        ],
+        limitations: ['Lexical BM25 matching only; does not understand synonyms or clinical truth.'],
+      });
+      expect(retrieval.returnedCount).toBe(1);
+
+      const ingestion = IngestionResultSchema.parse({
+        status: 'ok',
+        code: 'INGESTED_OK',
+        message: 'Document ingested cleanly.',
+        document: doc,
+        chunks: [chunk],
+        deduplicated: false,
+        warnings: [],
+        privacyFlags: [],
+      });
+      expect(ingestion.status).toBe('ok');
+
+      const validation = KnowledgeValidationResultSchema.parse({
+        valid: true,
+        schemaValid: true,
+        evidenceVerified: true,
+        allClaimsEvidenceVerified: true,
+        evidenceCoverage: coverage,
+        medicallyValidated: false,
+        clinicallyValidated: false,
+        note: 'Exact excerpt match does not establish medical correctness.',
+        findings: [],
+      });
+      expect(validation.valid).toBe(true);
+    });
+
+    it('rejects reversed TextSpan offsets, ungrounded verified claims, and medicallyReviewed=true', () => {
+      expect(
+        TextSpanSchema.safeParse({
+          startOffset: 10,
+          endOffset: 10,
+          coordinateSystem: 'utf16-document-normalized',
+        }).success,
+      ).toBe(false);
+
+      expect(
+        KnowledgeClaimSchema.safeParse({
+          id: 'claim-bad-verified',
+          conceptId: 'concept-1',
+          category: 'definition',
+          claimText: 'Claim without evidence.',
+          contentOrigin: 'ai-generated',
+          evidenceReferences: [],
+          evidenceVerificationStatus: 'verified-excerpt',
+          schemaValid: true,
+          medicallyReviewed: false,
+          clinicallyValidated: false,
+          disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+        }).success,
+      ).toBe(false);
+
+      expect(
+        KnowledgeValidationResultSchema.safeParse({
+          valid: true,
+          schemaValid: true,
+          evidenceVerified: true,
+          allClaimsEvidenceVerified: true,
+          evidenceCoverage: {
+            totalClaims: 1,
+            verifiedExcerptClaims: 1,
+            unsupportedClaims: 0,
+            mismatchedClaims: 0,
+            missingSourceClaims: 0,
+            coveragePercent: 100,
+            allClaimsEvidenceVerified: true,
+            coverageStatus: 'complete',
+          },
+          medicallyValidated: true,
+          clinicallyValidated: false,
+          note: 'Invalid medical validation flag.',
+          findings: [],
+        }).success,
+      ).toBe(false);
+    });
+
+    it('enforces multi-page EvidenceReference invariants, missing extractedTextHash, and honest KnowledgeObject provenance', () => {
+      // Multi-page range cannot carry a single pageNumber
+      expect(
+        EvidenceReferenceSchema.safeParse({
+          documentId: 'doc-1',
+          chunkId: 'chunk-1',
+          pageNumber: 1,
+          pageStart: 1,
+          pageEnd: 2,
+          span: {startOffset: 0, endOffset: 12, coordinateSystem: 'utf16-document-normalized'},
+          excerpt: 'Cross-page text',
+        }).success,
+      ).toBe(false);
+
+      // Multi-page range without single pageNumber is valid
+      expect(
+        EvidenceReferenceSchema.safeParse({
+          documentId: 'doc-1',
+          chunkId: 'chunk-1',
+          pageStart: 1,
+          pageEnd: 2,
+          span: {startOffset: 0, endOffset: 15, coordinateSystem: 'utf16-document-normalized'},
+          excerpt: 'Cross-page text',
+        }).success,
+      ).toBe(true);
+
+      // AI-generated KnowledgeObject cannot claim sourceExtracted=true
+      const evidenceRef = {
+        documentId: 'doc-1',
+        chunkId: 'chunk-1',
+        pageNumber: 1,
+        pageStart: 1,
+        pageEnd: 1,
+        span: {startOffset: 0, endOffset: 10, coordinateSystem: 'utf16-document-normalized' as const},
+        excerpt: 'Murphy sign',
+      };
+      expect(
+        KnowledgeObjectSchema.safeParse({
+          id: 'ko-ai-bad',
+          title: 'AI Summary',
+          category: 'clinical-presentation',
+          summary: 'Summary',
+          concepts: [],
+          claims: [
+            {
+              id: 'claim-1',
+              category: 'clinical-presentation',
+              claimText: 'Murphy sign.',
+              contentOrigin: 'ai-generated',
+              evidenceReferences: [evidenceRef],
+              evidenceVerificationStatus: 'verified-excerpt',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          ],
+          sourceDocumentIds: ['doc-1'],
+          contentOrigin: 'ai-generated',
+          validationStatus: 'schema-valid',
+          provenance: {
+            schemaValid: true,
+            sourceExtracted: true,
+            deterministicallyDerived: false,
+            aiGenerated: true,
+            allClaimsEvidenceVerified: true,
+            hasVerifiedExcerpts: true,
+            evidenceCoverage: {
+              totalClaims: 1,
+              verifiedExcerptClaims: 1,
+              unsupportedClaims: 0,
+              mismatchedClaims: 0,
+              missingSourceClaims: 0,
+              coveragePercent: 100,
+              allClaimsEvidenceVerified: true,
+              coverageStatus: 'complete',
+            },
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+          },
+          metadata: syntheticMetadata,
+        }).success,
+      ).toBe(false);
+
+      // Partial coverage cannot claim allClaimsEvidenceVerified=true
+      expect(
+        KnowledgeObjectSchema.safeParse({
+          id: 'ko-partial-bad',
+          title: 'Partial Summary',
+          category: 'clinical-presentation',
+          summary: 'Summary',
+          concepts: [],
+          claims: [
+            {
+              id: 'claim-1',
+              category: 'clinical-presentation',
+              claimText: 'Verified claim.',
+              contentOrigin: 'source-extracted',
+              evidenceReferences: [evidenceRef],
+              evidenceVerificationStatus: 'verified-excerpt',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+            {
+              id: 'claim-2',
+              category: 'clinical-presentation',
+              claimText: 'Unverified claim.',
+              contentOrigin: 'deterministic-derived',
+              evidenceReferences: [],
+              evidenceVerificationStatus: 'unverified',
+              schemaValid: true,
+              medicallyReviewed: false,
+              clinicallyValidated: false,
+              disclaimer: DEFAULT_EDUCATIONAL_DISCLAIMER,
+            },
+          ],
+          sourceDocumentIds: ['doc-1'],
+          contentOrigin: 'deterministic-derived',
+          validationStatus: 'schema-valid',
+          provenance: {
+            schemaValid: true,
+            sourceExtracted: true,
+            deterministicallyDerived: true,
+            aiGenerated: false,
+            allClaimsEvidenceVerified: true,
+            hasVerifiedExcerpts: true,
+            evidenceCoverage: {
+              totalClaims: 2,
+              verifiedExcerptClaims: 1,
+              unsupportedClaims: 1,
+              mismatchedClaims: 0,
+              missingSourceClaims: 0,
+              coveragePercent: 50,
+              allClaimsEvidenceVerified: true,
+              coverageStatus: 'partial',
+            },
+            medicallyReviewed: false,
+            clinicallyValidated: false,
+          },
+          metadata: syntheticMetadata,
+        }).success,
+      ).toBe(false);
     });
   });
 });

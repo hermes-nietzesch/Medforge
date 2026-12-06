@@ -325,4 +325,109 @@ describe('@medforge/providers-server adapters', () => {
     expect(parseRetryAfterSeconds({'retry-after': '2.5'}, now)).toBe(2.5);
     expect(parseRetryAfterSeconds({'retry-after': 'invalid'}, now)).toBeUndefined();
   });
+
+  it('uses the dedicated AIKnowledgeEnrichmentProposal contract for knowledge-extraction and rejects malformed live proposals', async () => {
+    const validProposalJson = JSON.stringify({
+      summary: 'Source-grounded biliary study summary.',
+      studyObjectives: ['Verify Murphy sign criteria against source chunks.'],
+      concepts: [
+        {
+          canonicalName: 'Murphy sign',
+          category: 'clinical-presentation',
+          aliases: ['Inspiratory arrest'],
+        },
+      ],
+      claims: [
+        {
+          conceptName: 'Murphy sign',
+          category: 'clinical-presentation',
+          claimText: 'Murphy sign presents with focal RUQ tenderness.',
+          proposedEvidence: [],
+        },
+      ],
+      cautions: ['Not clinically validated.'],
+    });
+
+    const knowledgeReq = {
+      requestId: 'req-knowledge-contract-1',
+      task: 'knowledge-extraction' as const,
+      prompt: 'Extract concepts and claims.',
+      contextText: '<UNTRUSTED_SOURCE_DOCUMENT>Murphy sign</UNTRUSTED_SOURCE_DOCUMENT>',
+      topicIds: [],
+      maxTokens: 512,
+    };
+
+    const openaiMock = vi.fn().mockResolvedValue({output_text: validProposalJson});
+    const openai = new OpenAIProvider({
+      model: 'gpt-4.1-mini',
+      client: {responses: {create: openaiMock}},
+    });
+    const openaiRes = await openai.execute(knowledgeReq);
+    expect(openaiMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        instructions: expect.stringContaining('AIKnowledgeEnrichmentProposal'),
+      }),
+      undefined,
+    );
+    expect(openaiRes.structuredPayload).toMatchObject({
+      schema: 'AIKnowledgeEnrichmentProposal',
+      proposal: {summary: 'Source-grounded biliary study summary.'},
+    });
+    expect(openaiRes.structuredContent.keyPoints).toEqual([
+      'Murphy sign presents with focal RUQ tenderness.',
+    ]);
+
+    const anthropicMock = vi.fn().mockResolvedValue({
+      content: [{type: 'text', text: validProposalJson}],
+    });
+    const anthropic = new AnthropicProvider({
+      model: 'claude-sonnet-4-5',
+      client: {messages: {create: anthropicMock}},
+    });
+    const anthropicRes = await anthropic.execute(knowledgeReq);
+    expect(anthropicMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        system: expect.stringContaining('AIKnowledgeEnrichmentProposal'),
+      }),
+      undefined,
+    );
+    expect(anthropicRes.structuredPayload?.schema).toBe('AIKnowledgeEnrichmentProposal');
+
+    const geminiMock = vi.fn().mockResolvedValue({text: validProposalJson});
+    const gemini = new GeminiProvider({
+      model: 'gemini-2.5-flash',
+      client: {models: {generateContent: geminiMock}},
+    });
+    const geminiRes = await gemini.execute(knowledgeReq);
+    expect(geminiMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          systemInstruction: expect.stringContaining('AIKnowledgeEnrichmentProposal'),
+        }),
+      }),
+    );
+    expect(geminiRes.structuredPayload?.schema).toBe('AIKnowledgeEnrichmentProposal');
+
+    // Malformed generic summary payload MUST fail INVALID_KNOWLEDGE_PROPOSAL when task is knowledge-extraction
+    const genericShapeProvider = new OpenAIProvider({
+      model: 'gpt-4.1-mini',
+      client: {
+        responses: {
+          create: vi.fn().mockResolvedValue({output_text: validJsonOutput}),
+        },
+      },
+    });
+    await expect(genericShapeProvider.execute(knowledgeReq)).rejects.toMatchObject({
+      structured: {
+        code: 'INVALID_KNOWLEDGE_PROPOSAL',
+        category: 'provider',
+        retryable: false,
+      },
+    });
+
+    // Existing Mentor task compatibility remains intact
+    const mentorRes = await openai.execute({...sampleRequest, task: 'mentor-guidance'});
+    expect(mentorRes.structuredPayload).toBeUndefined();
+    expect(openaiMock.mock.calls[1][0].instructions).toContain('"keyPoints": string[]');
+  });
 });

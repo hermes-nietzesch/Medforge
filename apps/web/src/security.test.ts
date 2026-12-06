@@ -81,9 +81,11 @@ describe('@medforge/web security and boundary checks', () => {
 
     expect(appPkg.dependencies?.['@medforge/api']).toBeUndefined();
     expect(appPkg.dependencies?.['@medforge/providers-server']).toBeUndefined();
+    expect(appPkg.dependencies?.['@medforge/knowledge-server']).toBeUndefined();
     expect(appPkg.dependencies?.['@anthropic-ai/sdk']).toBeUndefined();
     expect(appPkg.dependencies?.['@google/genai']).toBeUndefined();
     expect(appPkg.dependencies?.['openai']).toBeUndefined();
+    expect(appPkg.dependencies?.['pdfjs-dist']).toBeUndefined();
 
     const topBar = fs.readFileSync(
       path.join(webRoot, 'src/components/TopBar.tsx'),
@@ -97,6 +99,14 @@ describe('@medforge/web security and boundary checks', () => {
 
     await expect(
       runNegativeBundle("import {loadProviderConfig} from '@medforge/providers-server'; export {loadProviderConfig};"),
+    ).rejects.toThrow(/Security policy violation/);
+
+    await expect(
+      runNegativeBundle("import {ingestDocumentBuffer} from '@medforge/knowledge-server'; export {ingestDocumentBuffer};"),
+    ).rejects.toThrow(/Security policy violation/);
+
+    await expect(
+      runNegativeBundle("import 'pdfjs-dist/legacy/build/pdf.mjs'; export const ok = true;"),
     ).rejects.toThrow(/Security policy violation/);
 
     await expect(
